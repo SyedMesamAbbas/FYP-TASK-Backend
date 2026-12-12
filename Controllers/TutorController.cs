@@ -15,13 +15,13 @@ namespace HouseofTutorAPI.Controllers
     [ApiController]
     public class TutorController : ControllerBase
     {
-        private readonly HouseofTutorDbContext db;
+        private readonly HouseofTutorContext db;
 
         private readonly IWebHostEnvironment _environment;
 
         public object env { get; private set; }
 
-        public TutorController(HouseofTutorDbContext _db, IWebHostEnvironment env)
+        public TutorController(HouseofTutorContext _db, IWebHostEnvironment env)
         {
             db = _db;
             _environment = env;

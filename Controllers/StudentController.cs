@@ -16,9 +16,9 @@ namespace HouseofTutorAPI.Controllers
     [ApiController]
     public class StudentController : ControllerBase
     {
-        private readonly HouseofTutorDbContext db;
+        private readonly HouseofTutorContext db;
         private readonly IWebHostEnvironment _environment;
-        public StudentController(HouseofTutorDbContext _db, IWebHostEnvironment environment)
+        public StudentController(HouseofTutorContext _db, IWebHostEnvironment environment)
         {
             db = _db;
             _environment = environment;
@@ -8343,23 +8343,21 @@ namespace HouseofTutorAPI.Controllers
         // Accept or Reject
         public string Response { get; set; }
     }
+    public class EditStudentProfileDTO
+    {
+        public string FullName { get; set; }
+
+        public string Phone { get; set; }
+
+        public string Cnic { get; set; }
+
+        public string Location { get; set; }
+
+        public double? Latitude { get; set; }
+
+        public double? Longitude { get; set; }
+    }
 }
-public class EditStudentProfileDTO
-{
-    public string FullName { get; set; }
-
-    public string Phone { get; set; }
-
-    public string Cnic { get; set; }
-
-    public string Location { get; set; }
-
-    public double? Latitude { get; set; }
-
-    public double? Longitude { get; set; }
-}
-
-
 
 
 

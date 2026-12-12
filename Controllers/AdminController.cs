@@ -574,7 +574,6 @@ namespace HouseofTutorAPI.Controllers
             }
         }
 
-
         [HttpDelete("delete-feedback/{id}")]
         public async Task<IActionResult> DeleteFeedback(int id)
         {
@@ -1220,6 +1219,7 @@ namespace HouseofTutorAPI.Controllers
                 });
             }
         }
+        
         [HttpDelete("delete-subject/{courseId}")]
         public async Task<IActionResult> DeleteSubject(int courseId)
         {
@@ -1275,6 +1275,7 @@ namespace HouseofTutorAPI.Controllers
                 });
             }
         }
+
         [Authorize]
         [HttpGet("all-tutors-courses")]
         public async Task<IActionResult> GetAllTutorsCourses()
@@ -1838,6 +1839,7 @@ namespace HouseofTutorAPI.Controllers
                 });
             }
         }
+
         [Authorize(Roles = "Admin")]
         [HttpPut("verify-tutor-course/{evidenceId}")]
         public async Task<IActionResult> VerifyTutorCourse(int evidenceId, [FromBody] VerifyTutorCourseDto dto)
