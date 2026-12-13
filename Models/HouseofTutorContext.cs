@@ -70,6 +70,8 @@ public partial class HouseofTutorContext : DbContext
     public virtual DbSet<TutorPreviousTeacher> TutorPreviousTeachers { get; set; }
 
     public virtual DbSet<TutorCourseProgrammingLanguage> TutorCourseProgrammingLanguages { get; set; }
+
+    public virtual DbSet<AccountRestoreRequest> AccountRestoreRequests { get; set; }= null!;
     public DbSet<RequestSlot> RequestSlots { get; set; }
 
     public virtual DbSet<User> Users { get; set; }
@@ -1145,6 +1147,17 @@ public partial class HouseofTutorContext : DbContext
                 .HasMaxLength(20)
                 .IsUnicode(false)
                 .HasColumnName("role");
+
+            entity.Property(e => e.AccountStatus)
+               .HasMaxLength(20)
+               .IsUnicode(false)
+               .HasDefaultValue("Active")
+               .HasColumnName("account_status");
+
+            entity.Property(e => e.AccountStatusChangedAt)
+                .HasColumnType("datetime2(0)")
+                .HasDefaultValueSql("(sysutcdatetime())")
+                .HasColumnName("account_status_changed_at");
         });
 
         modelBuilder.Entity<RequestSlot>(entity =>
@@ -1215,6 +1228,62 @@ public partial class HouseofTutorContext : DbContext
             entity.HasOne(x => x.Language)
                 .WithMany()
                 .HasForeignKey(x => x.LanguageId);
+        });
+
+        modelBuilder.Entity<AccountRestoreRequest>(entity =>
+        {
+            entity.ToTable("Account_Restore_Request");
+
+            entity.HasKey(e => e.RestoreRequestId)
+                .HasName("PK_Account_Restore_Request");
+
+            entity.HasIndex(e => e.UserId, "UX_RestoreRequest_OnePendingPerUser")
+                .IsUnique()
+                .HasFilter("[request_status] = 'Pending'");
+
+            entity.Property(e => e.RestoreRequestId)
+                .HasColumnName("restore_request_id");
+
+            entity.Property(e => e.UserId)
+                .HasColumnName("user_id");
+
+            entity.Property(e => e.RequestMessage)
+                .HasMaxLength(1000)
+                .HasColumnName("request_message");
+
+            entity.Property(e => e.RequestStatus)
+                .HasMaxLength(20)
+                .IsUnicode(false)
+                .HasDefaultValue("Pending")
+                .HasColumnName("request_status");
+
+            entity.Property(e => e.RequestedAt)
+                .HasColumnType("datetime2(0)")
+                .HasDefaultValueSql("(sysutcdatetime())")
+                .HasColumnName("requested_at");
+
+            entity.Property(e => e.ReviewedByUserId)
+                .HasColumnName("reviewed_by_user_id");
+
+            entity.Property(e => e.ReviewedAt)
+                .HasColumnType("datetime2(0)")
+                .HasColumnName("reviewed_at");
+
+            entity.Property(e => e.AdminRemarks)
+                .HasMaxLength(1000)
+                .HasColumnName("admin_remarks");
+
+            entity.HasOne(e => e.User)
+                .WithMany(u => u.AccountRestoreRequests)
+                .HasForeignKey(e => e.UserId)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_RestoreRequest_User");
+
+            entity.HasOne(e => e.ReviewedByUser)
+                .WithMany(u => u.AccountRestoreRequestsReviewed)
+                .HasForeignKey(e => e.ReviewedByUserId)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_RestoreRequest_Reviewer");
         });
 
         OnModelCreatingPartial(modelBuilder);
