@@ -98,6 +98,14 @@ public sealed class AccountRestoreController : ControllerBase
         if (userId is null)
             return Unauthorized(new { message = "User ID is missing from the token." });
 
+        var accountStatus = await _db.Users.AsNoTracking()
+            .Where(u => u.UserId == userId.Value)
+            .Select(u => u.AccountStatus)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (accountStatus is null)
+            return Unauthorized(new { message = "User account was not found." });
+
         var request = await _db.AccountRestoreRequests
             .AsNoTracking()
             .Where(r => r.UserId == userId.Value)
@@ -113,9 +121,7 @@ public sealed class AccountRestoreController : ControllerBase
             })
             .FirstOrDefaultAsync(cancellationToken);
 
-        return request is null
-            ? NotFound(new { message = "No restoration request was found." })
-            : Ok(request);
+        return Ok(new { accountStatus, request });
     }
 
     [Authorize(Roles = "Admin")]
@@ -180,6 +186,19 @@ public sealed class AccountRestoreController : ControllerBase
         {
             request.User.AccountStatus = "Active";
             request.User.AccountStatusChangedAt = DateTime.UtcNow;
+
+            if (string.Equals(request.User.Role, "Tutor", StringComparison.OrdinalIgnoreCase))
+            {
+                var tutor = await _db.Tutors.FirstOrDefaultAsync(
+                    t => t.UserId == request.UserId, cancellationToken);
+                if (tutor != null) tutor.Status = "Approved";
+            }
+            else if (string.Equals(request.User.Role, "Student", StringComparison.OrdinalIgnoreCase))
+            {
+                var student = await _db.Students.FirstOrDefaultAsync(
+                    s => s.UserId == request.UserId, cancellationToken);
+                if (student != null) student.Status = "Active";
+            }
         }
 
         await _db.SaveChangesAsync(cancellationToken);
@@ -229,6 +248,19 @@ public sealed class AccountRestoreController : ControllerBase
 
         user.AccountStatus = normalizedStatus;
         user.AccountStatusChangedAt = DateTime.UtcNow;
+
+        if (string.Equals(user.Role, "Tutor", StringComparison.OrdinalIgnoreCase))
+        {
+            var tutor = await _db.Tutors.FirstOrDefaultAsync(t => t.UserId == userId, cancellationToken);
+            if (tutor != null)
+                tutor.Status = normalizedStatus == "Active" ? "Approved" : normalizedStatus;
+        }
+        else
+        {
+            var student = await _db.Students.FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
+            if (student != null)
+                student.Status = normalizedStatus;
+        }
 
         await _db.SaveChangesAsync(cancellationToken);
 
