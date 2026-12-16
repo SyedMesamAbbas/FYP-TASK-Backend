@@ -80,6 +80,8 @@ public partial class HouseofTutorContext : DbContext
     public virtual DbSet<AccountRestoreRequest> AccountRestoreRequests { get; set; } = null!;
     public DbSet<RequestSlot> RequestSlots { get; set; }
 
+    public virtual DbSet<ClassReminder> ClassReminders { get; set; } = null!;
+
     public virtual DbSet<User> Users { get; set; }
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) { }
