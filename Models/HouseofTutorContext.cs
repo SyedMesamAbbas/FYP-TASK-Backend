@@ -82,6 +82,8 @@ public partial class HouseofTutorContext : DbContext
 
     public virtual DbSet<ClassReminder> ClassReminders { get; set; } = null!;
 
+    public virtual DbSet<Notification> Notifications { get; set; }
+    
     public virtual DbSet<User> Users { get; set; }
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) { }
@@ -1416,6 +1418,37 @@ public partial class HouseofTutorContext : DbContext
                 .HasForeignKey(e => e.ReviewedByUserId)
                 .OnDelete(DeleteBehavior.NoAction)
                 .HasConstraintName("FK_RestoreRequest_Reviewer");
+        });
+
+        modelBuilder.Entity<Notification>(entity =>
+        {
+            entity.ToTable("Notification", table =>
+            {
+                table.HasCheckConstraint("CK_Notification_Type", "[notification_type] IN ('NewTutorRequest','RequestAccepted','RequestRejected','UpcomingClassReminder','ClassRescheduled','PaymentRecorded','PaymentConfirmed')");
+                table.HasCheckConstraint("CK_Notification_ReadAt", "([is_read] = 0 AND [read_at] IS NULL) OR ([is_read] = 1 AND [read_at] IS NOT NULL)");
+            });
+            entity.HasKey(e => e.NotificationId).HasName("PK_Notification");
+            entity.HasIndex(e => new { e.UserId, e.DedupeKey }, "UX_Notification_User_Dedupe").IsUnique();
+            entity.HasIndex(e => new { e.UserId, e.IsRead, e.CreatedAt }, "IX_Notification_User_Read_Created");
+            entity.HasIndex(e => e.CreatedAt, "IX_Notification_CreatedAt");
+            entity.Property(e => e.NotificationId).ValueGeneratedOnAdd().HasColumnName("notification_id");
+            entity.Property(e => e.UserId).HasColumnName("user_id");
+            entity.Property(e => e.NotificationType).HasMaxLength(40).IsUnicode(false).HasColumnName("notification_type");
+            entity.Property(e => e.Title).HasMaxLength(160).HasColumnName("title");
+            entity.Property(e => e.Message).HasMaxLength(1000).HasColumnName("message");
+            entity.Property(e => e.RelatedRequestId).HasColumnName("related_request_id");
+            entity.Property(e => e.RelatedPaymentId).HasColumnName("related_payment_id");
+            entity.Property(e => e.RelatedClassId).HasColumnName("related_class_id");
+            entity.Property(e => e.IsRead).HasDefaultValue(false).HasColumnName("is_read");
+            entity.Property(e => e.CreatedAt).HasColumnType("datetime2(0)").HasDefaultValueSql("(sysutcdatetime())").HasColumnName("created_at");
+            entity.Property(e => e.ReadAt).HasColumnType("datetime2(0)").HasColumnName("read_at");
+            entity.Property(e => e.DedupeKey).HasMaxLength(200).IsUnicode(false).HasColumnName("dedupe_key");
+            entity.Property(e => e.ActionRoute).HasMaxLength(80).IsUnicode(false).HasColumnName("action_route");
+            entity.Property(e => e.ActionId).HasColumnName("action_id");
+            entity.HasOne<User>().WithMany().HasForeignKey(e => e.UserId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Notification_User");
+            entity.HasOne<Request>().WithMany().HasForeignKey(e => e.RelatedRequestId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Notification_Request");
+            entity.HasOne<Payment>().WithMany().HasForeignKey(e => e.RelatedPaymentId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Notification_Payment");
+            entity.HasOne<Request>().WithMany().HasForeignKey(e => e.RelatedClassId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Notification_ClassRequest");
         });
 
         OnModelCreatingPartial(modelBuilder);
