@@ -600,6 +600,262 @@ namespace HouseofTutorAPI.Controllers
             });
         }
 
+
+        // =====================================================
+        // TOP 5 TUTOR RECOMMENDATIONS
+        // =====================================================
+        // This is a read-only recommendation endpoint. It deliberately does
+        // not change Student_Course or create a second enrollment mechanism.
+        // Tutor selection continues through the existing create-request flow.
+        [Authorize]
+        [HttpGet("top-tutors")]
+        public async Task<IActionResult> GetTopTutors([FromQuery] int courseId)
+        {
+            try
+            {
+                if (courseId <= 0)
+                {
+                    return BadRequest(new { message = "A valid course is required." });
+                }
+
+                var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)
+                                  ?? User.FindFirst("sub");
+
+                if (!int.TryParse(userIdClaim?.Value, out int userId))
+                {
+                    return Unauthorized(new { message = "Invalid token." });
+                }
+
+                var student = await db.Students
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(s => s.UserId == userId);
+
+                if (student == null)
+                {
+                    return NotFound(new { message = "Student not found." });
+                }
+
+                var course = await db.Courses
+                    .AsNoTracking()
+                    .Where(c => c.CourseId == courseId)
+                    .Select(c => new { c.CourseId, c.CourseTitle })
+                    .FirstOrDefaultAsync();
+
+                if (course == null)
+                {
+                    return NotFound(new { message = "Course not found." });
+                }
+
+                var enrollment = await db.StudentCourses
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(sc =>
+                        sc.StudentId == student.StudentId &&
+                        sc.CourseId == courseId);
+
+                // A Tutor_Course row is the existing record that says a tutor
+                // teaches the selected course. Approved is the current admin
+                // status; Active is retained for existing/seeded records.
+                // Rejected course verification is not eligible. Pending stays
+                // visible for compatibility with the existing tutor search.
+                var eligibleTutors = await
+                (
+                    from tc in db.TutorCourses.AsNoTracking()
+                    join t in db.Tutors.AsNoTracking()
+                        on tc.TutorId equals t.TutorId
+                    join u in db.Users.AsNoTracking()
+                        on t.UserId equals u.UserId
+                    where
+                        tc.CourseId == courseId &&
+                        (t.Status == "Approved" || t.Status == "Active") &&
+                        (t.TeachingMode == "Visiting" ||
+                         t.TeachingMode == "Non-Visiting") &&
+                        u.AccountStatus == "Active" &&
+                        tc.GradeVerificationStatus != "Rejected"
+                    select new
+                    {
+                        TutorId = t.TutorId,
+                        TutorName = u.FullName,
+                        Qualification = t.Qualification,
+                        Experience = t.Experience,
+                        TeachingMode = t.TeachingMode,
+                        Location = t.Location,
+                        Institute = tc.Institute,
+                        Grade = tc.Grade,
+                        LabCompleted = tc.LabCompleted,
+                        VerificationStatus = tc.GradeVerificationStatus
+                    }
+                ).ToListAsync();
+
+                var eligibleTutorIds = eligibleTutors
+                    .Select(x => x.TutorId)
+                    .ToList();
+
+                // Use actual student feedback for this course only. This matches
+                // the rating scope used by the existing tutor search endpoints.
+                // Null ratings and feedback not marked as Student are excluded.
+                var ratings = await db.Feedbacks
+                    .AsNoTracking()
+                    .Where(f =>
+                        f.CourseId == courseId &&
+                        f.FeedbackBy == "Student" &&
+                        f.StudentId != null &&
+                        f.TutorId != null &&
+                        f.Rating != null &&
+                        eligibleTutorIds.Contains(f.TutorId.GetValueOrDefault()))
+                    .GroupBy(f => f.TutorId.GetValueOrDefault())
+                    .Select(g => new
+                    {
+                        TutorId = g.Key,
+                        AverageRating = g.Average(x => x.Rating),
+                        TotalFeedback = g.Count()
+                    })
+                    .ToListAsync();
+
+                var ratingsLookup = ratings.ToDictionary(x => x.TutorId);
+
+                // Do not round before ordering: the unrounded database average
+                // determines rank. Ties use feedback count and then stable
+                // name/id ordering so the result is deterministic.
+                var rankedTutors = eligibleTutors
+                    .Select(x =>
+                    {
+                        ratingsLookup.TryGetValue(x.TutorId, out var rating);
+
+                        return new
+                        {
+                            x.TutorId,
+                            x.TutorName,
+                            x.Qualification,
+                            x.Experience,
+                            x.TeachingMode,
+                            x.Location,
+                            x.Institute,
+                            x.Grade,
+                            x.LabCompleted,
+                            x.VerificationStatus,
+                            AverageRating = rating == null
+                                ? 0d
+                                : rating.AverageRating ?? 0d,
+                            TotalFeedback = rating?.TotalFeedback ?? 0
+                        };
+                    })
+                    .OrderByDescending(x => x.AverageRating)
+                    .ThenByDescending(x => x.TotalFeedback)
+                    .ThenBy(x => x.TutorName ?? string.Empty)
+                    .ThenBy(x => x.TutorId)
+                    .Take(5)
+                    .ToList();
+
+                var topTutorIds = rankedTutors
+                    .Select(x => x.TutorId)
+                    .ToList();
+
+                // Load profile-only relations for just the five returned tutors,
+                // rather than adding a second profile controller or service.
+                var previousTeachers = await db.TutorPreviousTeachers
+                    .AsNoTracking()
+                    .Where(x =>
+                        topTutorIds.Contains(x.TutorId) &&
+                        (x.CourseId == courseId || x.CourseId == null))
+                    .Select(x => new
+                    {
+                        TutorId = x.TutorId,
+                        PreviousTeacherId = x.PreviousTeacherId,
+                        TeacherName = x.TeacherName,
+                        Institute = x.Institute,
+                        CourseId = x.CourseId,
+                        StudyYear = x.StudyYear,
+                        Description = x.Description
+                    })
+                    .ToListAsync();
+
+                var programmingLanguages = await
+                (
+                    from tpl in db.TutorCourseProgrammingLanguages.AsNoTracking()
+                    join pl in db.ProgrammingLanguages.AsNoTracking()
+                        on tpl.LanguageId equals pl.LanguageId
+                    where
+                        topTutorIds.Contains(tpl.TutorId) &&
+                        tpl.CourseId == courseId &&
+                        pl.Status == true
+                    select new
+                    {
+                        TutorId = tpl.TutorId,
+                        LanguageId = pl.LanguageId,
+                        LanguageName = pl.LanguageName
+                    }
+                ).ToListAsync();
+
+                return Ok(new
+                {
+                    success = true,
+                    course_id = course.CourseId,
+                    course_name = course.CourseTitle,
+                    is_enrolled = enrollment != null,
+                    rating_scope = "selected_course",
+                    total_eligible_tutors = eligibleTutors.Count,
+                    rated_eligible_tutors = ratings.Count,
+                    total_returned = rankedTutors.Count,
+                    tutors = rankedTutors.Select((x, index) => new
+                    {
+                        rank = index + 1,
+                        tutor_id = x.TutorId,
+                        tutor_name = x.TutorName,
+
+                        // The current Users table has no profile-picture
+                        // column. The React Native screen uses its bundled
+                        // avatar fallback when this value is null; no schema
+                        // or duplicate profile table is introduced here.
+                        profile_picture_url = (string?)null,
+                        average_rating = Math.Round(x.AverageRating, 2),
+                        total_feedback = x.TotalFeedback,
+                        // Keep the existing tutor-search field name as an
+                        // alias so other screens can consume this response.
+                        total_reviews = x.TotalFeedback,
+                        institute = x.Institute,
+                        qualification = x.Qualification,
+                        experience = x.Experience,
+                        teaching_mode = x.TeachingMode,
+                        location = x.Location,
+                        grade = x.Grade,
+                        lab_completed = x.LabCompleted,
+                        course_verification_status = x.VerificationStatus,
+                        previous_teachers = previousTeachers
+                            .Where(p => p.TutorId == x.TutorId)
+                            .Select(p => new
+                            {
+                                previous_teacher_id = p.PreviousTeacherId,
+                                teacher_name = p.TeacherName,
+                                institute = p.Institute,
+                                course_id = p.CourseId,
+                                study_year = p.StudyYear,
+                                description = p.Description
+                            })
+                            .ToList(),
+                        programming_languages = programmingLanguages
+                            .Where(p => p.TutorId == x.TutorId)
+                            .Select(p => new
+                            {
+                                language_id = p.LanguageId,
+                                language_name = p.LanguageName
+                            })
+                            .ToList()
+                    }).ToList()
+                });
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("TOP TUTORS ERROR: " + ex.ToString());
+
+                return StatusCode(500, new
+                {
+                    success = false,
+                    message = "Unable to load top tutor recommendations.",
+                    error = ex.Message
+                });
+            }
+        }
+
         [Authorize]
         [HttpGet("search-by-time-location-visiting-tutor")]
         public async Task<IActionResult> SearchTutorByTimeAndLocation(double userLat, double userLng, int courseId, string sortBy = "feedback")
