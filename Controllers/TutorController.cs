@@ -5409,69 +5409,6 @@ namespace HouseofTutorAPI.Controllers
             });
         }
 
-
-        [Authorize]
-        [HttpPost("save-payment-account")]
-        public async Task<IActionResult> SavePaymentAccount([FromBody] SaveTutorPaymentAccountDTO model)
-        {
-            if (model == null ||
-                string.IsNullOrWhiteSpace(model.BankName) ||
-                string.IsNullOrWhiteSpace(model.AccountHolderName) ||
-                string.IsNullOrWhiteSpace(model.AccountNumber))
-            {
-                return BadRequest(new { message = "All bank account fields are required." });
-            }
-
-            string accountType = model.AccountType.Trim();
-
-            if (accountType != "Bank" && accountType != "MobileWallet")
-                return BadRequest(new { message = "Account type must be Bank or MobileWallet." });
-
-            if (!int.TryParse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value, out int userId))
-                return Unauthorized(new { message = "Invalid login." });
-
-            var tutor = await db.Tutors.FirstOrDefaultAsync(t => t.UserId == userId);
-
-            if (tutor == null)
-                return NotFound(new { message = "Tutor profile not found." });
-
-            var account = await db.TutorPaymentAccounts
-                .FirstOrDefaultAsync(a => a.TutorId == tutor.TutorId && a.IsActive);
-
-            if (account == null)
-            {
-                account = new TutorPaymentAccount
-                {
-                    TutorId = tutor.TutorId,
-                    CreatedAt = DateTime.UtcNow,
-                    IsActive = true
-                };
-
-                db.TutorPaymentAccounts.Add(account);
-            }
-
-            account.BankName = model.BankName.Trim();
-            account.AccountHolderName = model.AccountHolderName.Trim();
-            account.AccountNumber = model.AccountNumber.Trim();
-            account.AccountType = accountType;
-            account.UpdatedAt = DateTime.UtcNow;
-            account.IsActive = true;
-
-            await db.SaveChangesAsync();
-
-            return Ok(new
-            {
-                message = "Payment account saved successfully.",
-                accountId = account.AccountId,
-                bankName = account.BankName,
-                accountHolderName = account.AccountHolderName,
-                accountNumber = account.AccountNumber,
-                accountType = account.AccountType,
-                isActive = account.IsActive
-            });
-        }
-
-
         [Authorize]
         [HttpGet("tutor-course-content/{studentId}/{courseId}")]
         public async Task<IActionResult> GetTutorCourseContent(int studentId, int courseId)
