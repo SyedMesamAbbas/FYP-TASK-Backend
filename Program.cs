@@ -83,12 +83,17 @@ builder.Services.AddCors(options =>
 });
 
 // SERVICES
+builder.Services.AddHttpClient<ITravelTimeService, TravelTimeService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
 builder.Services.AddHttpClient<GeoService>();
 builder.Services.AddScoped<CourseLeaveService>();
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddHostedService<UpcomingClassNotificationService>();
 builder.Services.AddHostedService<TutorRequestQueueService>();
 builder.Services.AddHostedService<ClassReminderService>();
+
 
 // BUILD
 var app = builder.Build();

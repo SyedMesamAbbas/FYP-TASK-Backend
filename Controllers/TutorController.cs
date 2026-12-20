@@ -22,6 +22,7 @@ namespace HouseofTutorAPI.Controllers
         private readonly IWebHostEnvironment _environment;
         private readonly CourseLeaveService _courseLeaveService;
         private readonly NotificationService _notificationService;
+        private readonly GeoService _geoService;
 
         public object env { get; private set; }
 
@@ -29,12 +30,14 @@ namespace HouseofTutorAPI.Controllers
             HouseofTutorContext _db,
             IWebHostEnvironment env,
             CourseLeaveService courseLeaveService,
-            NotificationService notificationService)
+            NotificationService notificationService,
+            GeoService geoService)
         {
             db = _db;
             _environment = env;
             _courseLeaveService = courseLeaveService;
             _notificationService = notificationService;
+            _geoService = geoService;
         }
 
         [Authorize]
@@ -2430,7 +2433,11 @@ namespace HouseofTutorAPI.Controllers
                         phone = t.User.Phone,
                         experience = t.Experience,
                         qualification = t.Qualification,
-                        radius = t.Radius
+                        radius = t.Radius,
+                        teaching_mode = t.TeachingMode,
+                        location = t.Location,
+                        latitude = t.Latitude,
+                        longitude = t.Longitude
                     })
                     .FirstOrDefaultAsync();
 
@@ -2615,6 +2622,51 @@ namespace HouseofTutorAPI.Controllers
 
                 tutor.Radius = dto.Radius;
 
+                if (dto.Latitude.HasValue || dto.Longitude.HasValue)
+                {
+                    if (!dto.Latitude.HasValue ||
+                        !dto.Longitude.HasValue ||
+                        !TravelTimeService.IsValidCoordinate(dto.Latitude, dto.Longitude))
+                    {
+                        return BadRequest(new
+                        {
+                            message = "Both valid latitude and longitude are required when updating location."
+                        });
+                    }
+
+                    tutor.Latitude = dto.Latitude;
+                    tutor.Longitude = dto.Longitude;
+
+                    if (!string.IsNullOrWhiteSpace(dto.Location))
+                    {
+                        tutor.Location = dto.Location.Trim();
+                    }
+                    else
+                    {
+                        try
+                        {
+                            var resolvedAddress = await _geoService.GetAddressAsync(
+                                dto.Latitude.Value,
+                                dto.Longitude.Value);
+
+                            if (!string.IsNullOrWhiteSpace(resolvedAddress))
+                            {
+                                tutor.Location = resolvedAddress;
+                            }
+                        }
+                        catch (Exception geoEx)
+                        {
+                            Console.WriteLine("GEO RESOLVE WARNING: " + geoEx.Message);
+                        }
+                    }
+                }
+                else if (dto.Location != null)
+                {
+                    tutor.Location = string.IsNullOrWhiteSpace(dto.Location)
+                        ? tutor.Location
+                        : dto.Location.Trim();
+                }
+
                 // =========================================
                 // 7. SAVE CHANGES
                 // =========================================
@@ -2635,7 +2687,11 @@ namespace HouseofTutorAPI.Controllers
                     phone = tutor.User.Phone,
                     experience = tutor.Experience,
                     qualification = tutor.Qualification,
-                    radius = tutor.Radius
+                    radius = tutor.Radius,
+                    teaching_mode = tutor.TeachingMode,
+                    location = tutor.Location,
+                    latitude = tutor.Latitude,
+                    longitude = tutor.Longitude
                 });
             }
             catch (Exception ex)
@@ -6468,8 +6524,7 @@ namespace HouseofTutorAPI.Controllers
 
     public class AddTutorCoursesDto
     {
-        public List<TutorCourseItemDto> Courses { get; set; }
-            = new List<TutorCourseItemDto>();
+        public List<TutorCourseItemDto> Courses { get; set; } = new List<TutorCourseItemDto>();
     }
 
     public class TutorCourseItemDto
@@ -6650,7 +6705,14 @@ namespace HouseofTutorAPI.Controllers
         public string? Qualification { get; set; }
 
         public int? Radius { get; set; }
+
+        public string? Location { get; set; }
+
+        public double? Latitude { get; set; }
+
+        public double? Longitude { get; set; }
     }
+
 
     public class UploadTranscriptRequest
     {

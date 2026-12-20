@@ -23,17 +23,20 @@ namespace HouseofTutorAPI.Controllers
         private readonly IWebHostEnvironment _environment;
         private readonly CourseLeaveService _courseLeaveService;
         private readonly NotificationService _notificationService;
+        private readonly ITravelTimeService _travelTimeService;
 
         public StudentController(
             HouseofTutorContext _db,
             IWebHostEnvironment environment,
             CourseLeaveService courseLeaveService,
-            NotificationService notificationService)
+            NotificationService notificationService,
+            ITravelTimeService travelTimeService)
         {
             db = _db;
             _environment = environment;
             _courseLeaveService = courseLeaveService;
             _notificationService = notificationService;
+            _travelTimeService = travelTimeService;
         }
 
         //Save Schedule like Tutor(Multiple)
@@ -858,7 +861,7 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("search-by-time-location-visiting-tutor")]
-        public async Task<IActionResult> SearchTutorByTimeAndLocation(double userLat, double userLng, int courseId, string sortBy = "feedback")
+        public async Task<IActionResult> SearchTutorByTimeAndLocation(double? userLat = null,double? userLng = null,int courseId = 0,string sortBy = "feedback")
         {
             try
             {
@@ -946,15 +949,29 @@ namespace HouseofTutorAPI.Controllers
                 // STEP 3: VALIDATE LOCATION
                 // =====================================================
 
-                if (double.IsNaN(userLat) ||
-                    double.IsNaN(userLng) ||
-                    double.IsInfinity(userLat) ||
-                    double.IsInfinity(userLng) ||
-                    userLat < -90 || userLat > 90 ||
-                    userLng < -180 || userLng > 180)
+                if (userLat.HasValue != userLng.HasValue)
                 {
                     return BadRequest(new { message = "Invalid student location." });
                 }
+
+                double? effectiveLat = userLat ?? student.Latitude;
+                double? effectiveLng = userLng ?? student.Longitude;
+
+                if (!effectiveLat.HasValue || !effectiveLng.HasValue)
+                {
+                    return BadRequest(new
+                    {
+                        message = "Student location is not available. Please update your location."
+                    });
+                }
+
+                if (!TravelTimeService.IsValidCoordinate(effectiveLat, effectiveLng))
+                {
+                    return BadRequest(new { message = "Invalid student location." });
+                }
+
+                double resolvedStudentLat = effectiveLat.Value;
+                double resolvedStudentLng = effectiveLng.Value;
 
                 // =====================================================
                 // STEP 4: LOAD STUDENT SCHEDULES
@@ -1030,9 +1047,8 @@ namespace HouseofTutorAPI.Controllers
                         where
                             tc.CourseId == courseId &&
                             t.TeachingMode == "Visiting" &&
-                            t.Status == "Approved" || t.Status == "Active" &&
-                            t.Latitude != null &&
-                            t.Longitude != null
+                            (t.Status == "Approved" || t.Status == "Active") &&
+                            u.AccountStatus == "Active"
 
                         select new
                         {
@@ -1318,22 +1334,86 @@ namespace HouseofTutorAPI.Controllers
                 var ratingsLookup = tutorRatings.ToDictionary(r => r.TutorId);
 
                 // =====================================================
-                // STEP 9: BUILD RESULT
+                // STEP 9: BUILD RESULT & CALCULATE REAL ROAD TRAVEL TIME
                 // =====================================================
 
-                var result = tutorsWithCommonSlots
+                var eligibleTutors = tutorsWithCommonSlots
                     .Select(x =>
                     {
-                        // DISTANCE
+                        bool hasValidLocation = TravelTimeService.IsValidCoordinate(
+                            x.Tutor.Latitude,
+                            x.Tutor.Longitude);
 
-                        double distance = CalculateDistance(
-                            userLat,
-                            userLng,
-                            x.Tutor.Latitude ?? 0,
-                            x.Tutor.Longitude ?? 0);
+                        double tutorRadius = (double)(x.Tutor.Radius ?? 0);
+                        double? straightLineKm = null;
 
-                        double tutorRadius =
-                            (double)(x.Tutor.Radius ?? 0);
+                        if (hasValidLocation)
+                        {
+                            straightLineKm = CalculateDistance(
+                                resolvedStudentLat,
+                                resolvedStudentLng,
+                                x.Tutor.Latitude!.Value,
+                                x.Tutor.Longitude!.Value);
+                        }
+
+                        return new
+                        {
+                            Item = x,
+                            HasValidLocation = hasValidLocation,
+                            TutorRadius = tutorRadius,
+                            StraightLineKm = straightLineKm
+                        };
+                    })
+                    // Keep tutors with valid coordinates within the tutor's service radius,
+                    // and retain tutors missing coordinates so the UI can show "location unavailable".
+                    .Where(e => !e.HasValidLocation || (e.StraightLineKm.HasValue && e.StraightLineKm.Value <= e.TutorRadius))
+                    .ToList();
+
+                var travelDestinations = eligibleTutors
+                    .Where(e => e.HasValidLocation)
+                    .Select(e => new TravelDestination(
+                        e.Item.TutorId,
+                        e.Item.Tutor.Latitude!.Value,
+                        e.Item.Tutor.Longitude!.Value))
+                    .ToList();
+
+                var travelEstimates = await _travelTimeService.GetDrivingTravelEstimatesAsync(
+                    resolvedStudentLat,
+                    resolvedStudentLng,
+                    travelDestinations,
+                    HttpContext?.RequestAborted ?? CancellationToken.None);
+
+                var result = eligibleTutors
+                    .Select(e =>
+                    {
+                        var x = e.Item;
+
+                        double? distanceKm = null;
+                        int? travelTimeMinutes = null;
+                        string travelStatus;
+                        string? travelMessage;
+
+                        if (!e.HasValidLocation)
+                        {
+                            travelStatus = "location_unavailable";
+                            travelMessage = "Tutor location is unavailable.";
+                        }
+                        else if (travelEstimates.TryGetValue(x.TutorId, out var estimate))
+                        {
+                            travelStatus = estimate.Status;
+                            travelMessage = estimate.Message;
+
+                            if (estimate.Status == "ok")
+                            {
+                                distanceKm = estimate.DistanceKm;
+                                travelTimeMinutes = estimate.TravelTimeMinutes;
+                            }
+                        }
+                        else
+                        {
+                            travelStatus = "routing_error";
+                            travelMessage = "Unable to calculate road travel time right now.";
+                        }
 
                         // RATINGS
 
@@ -1351,16 +1431,12 @@ namespace HouseofTutorAPI.Controllers
 
                         // PREVIOUS TEACHERS
 
-                        // PREVIOUS TEACHERS
-
                         object tutorPreviousTeachers =
                             previousTeachersLookup.TryGetValue(
                                 x.TutorId,
                                 out var teachers)
                                 ? (object)teachers
                                 : new List<object>();
-
-                        // PROGRAMMING LANGUAGES
 
                         // PROGRAMMING LANGUAGES
 
@@ -1375,10 +1451,23 @@ namespace HouseofTutorAPI.Controllers
                         {
                             tutor_id = x.TutorId,
                             tutor_name = x.User.FullName,
-                            location = x.Tutor.Location,
+                            location = string.IsNullOrWhiteSpace(x.Tutor.Location)
+                                ? (e.HasValidLocation ? null : "Location unavailable")
+                                : x.Tutor.Location,
+                            latitude = e.HasValidLocation ? x.Tutor.Latitude : (double?)null,
+                            longitude = e.HasValidLocation ? x.Tutor.Longitude : (double?)null,
+                            is_location_available = e.HasValidLocation,
 
-                            distance = Math.Round(distance, 2),
-                            tutor_radius = tutorRadius,
+                            distance = distanceKm,
+                            distance_km = distanceKm,
+                            straight_line_distance_km = e.StraightLineKm.HasValue
+                                ? Math.Round(e.StraightLineKm.Value, 2)
+                                : (double?)null,
+                            travel_time_minutes = travelTimeMinutes,
+                            travel_mode = "driving",
+                            travel_status = travelStatus,
+                            travel_message = travelMessage,
+                            tutor_radius = e.TutorRadius,
 
                             institute = x.Institute,
                             grade = x.Grade,
@@ -1389,6 +1478,9 @@ namespace HouseofTutorAPI.Controllers
                             programming_languages = (object)tutorProgrammingLanguages,
 
                             hourly_rate = x.HourlyRate,
+                            // Existing Tutor table columns; no schema change required.
+                            qualification = x.Tutor.Qualification,
+                            experience = x.Tutor.Experience,
 
                             average_rating = averageRating,
                             total_reviews = totalReviews,
@@ -1396,7 +1488,6 @@ namespace HouseofTutorAPI.Controllers
                             common_slots = x.CommonSlots
                         };
                     })
-                    .Where(t => t.distance <= t.tutor_radius)
                     .ToList();
 
                 // =====================================================
@@ -1409,7 +1500,7 @@ namespace HouseofTutorAPI.Controllers
                         result = result
                             .OrderBy(x => x.institute ?? "")
                             .ThenByDescending(x => x.average_rating)
-                            .ThenBy(x => x.distance)
+                            .ThenBy(x => x.distance ?? x.straight_line_distance_km ?? double.MaxValue)
                             .ToList();
                         break;
 
@@ -1417,7 +1508,7 @@ namespace HouseofTutorAPI.Controllers
                         result = result
                             .OrderByDescending(x => x.average_rating)
                             .ThenByDescending(x => x.total_reviews)
-                            .ThenBy(x => x.distance)
+                            .ThenBy(x => x.distance ?? x.straight_line_distance_km ?? double.MaxValue)
                             .ToList();
                         break;
 
@@ -1425,7 +1516,7 @@ namespace HouseofTutorAPI.Controllers
                         result = result
                             .OrderBy(x => GetGradeOrder(x.grade))
                             .ThenByDescending(x => x.average_rating)
-                            .ThenBy(x => x.distance)
+                            .ThenBy(x => x.distance ?? x.straight_line_distance_km ?? double.MaxValue)
                             .ToList();
                         break;
 
@@ -1433,7 +1524,7 @@ namespace HouseofTutorAPI.Controllers
                         result = result
                             .OrderBy(x => x.hourly_rate)
                             .ThenByDescending(x => x.average_rating)
-                            .ThenBy(x => x.distance)
+                            .ThenBy(x => x.distance ?? x.straight_line_distance_km ?? double.MaxValue)
                             .ToList();
                         break;
 
@@ -1441,7 +1532,7 @@ namespace HouseofTutorAPI.Controllers
                         result = result
                             .OrderByDescending(x => x.average_rating)
                             .ThenByDescending(x => x.total_reviews)
-                            .ThenBy(x => x.distance)
+                            .ThenBy(x => x.distance ?? x.straight_line_distance_km ?? double.MaxValue)
                             .ToList();
                         break;
                 }
@@ -1470,6 +1561,12 @@ namespace HouseofTutorAPI.Controllers
                     teaching_mode = "Visiting",
                     plan_type = enrolledPlanType,
                     required_slots_per_week = requiredSlotsPerWeek,
+                    student_location = new
+                    {
+                        location = student.Location,
+                        latitude = resolvedStudentLat,
+                        longitude = resolvedStudentLng
+                    },
                     total_tutors = result.Count,
                     tutors = result
                 });
@@ -1483,6 +1580,650 @@ namespace HouseofTutorAPI.Controllers
                 {
                     message =
                         "An error occurred while searching Visiting tutors.",
+                    error = ex.Message
+                });
+            }
+        }
+
+        // =============================================================
+        // COMPARE TUTORS  (Compare Tutors feature)
+        // -------------------------------------------------------------
+        // Returns the real tutor details needed by the Flutter
+        // "Compare Tutors" screen for 2 or 3 tutors of the SAME course,
+        // so a student can review them side by side before selecting.
+        //
+        // Existing tables / columns only - no schema change:
+        //   Tutor        : tutor_id, qualification, experience, location,
+        //                  latitude, longitude, radius, teaching_mode, status
+        //   Users        : full_name, account_status
+        //   Tutor_Course : institute, grade, lab_completed
+        //   Tutor_Course_Rate : hourly_rate
+        //   Feedback     : rating -> average_rating / total_reviews
+        // =============================================================
+
+        [Authorize]
+        [HttpGet("compare-tutors")]
+        public async Task<IActionResult> CompareTutors([FromQuery] int courseId,[FromQuery] string? tutorIds = null)
+        {
+            try
+            {
+                const int MinCompare = 2;
+                const int MaxCompare = 3;
+
+                // ---------- STEP 1: VERIFY STUDENT ----------
+
+                var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier);
+
+                if (userIdClaim == null ||
+                    !int.TryParse(userIdClaim.Value, out int userId))
+                {
+                    return Unauthorized(new { message = "Invalid token or user ID." });
+                }
+
+                var student = await db.Students
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(s => s.UserId == userId);
+
+                if (student == null)
+                {
+                    return Unauthorized(new { message = "Student account not found." });
+                }
+
+                // ---------- STEP 2: VALIDATE COURSE ----------
+
+                if (courseId <= 0)
+                {
+                    return BadRequest(new { message = "A valid course is required." });
+                }
+
+                var course = await db.Courses
+                    .AsNoTracking()
+                    .Where(c => c.CourseId == courseId)
+                    .Select(c => new
+                    {
+                        c.CourseId,
+                        c.CourseTitle,
+                        c.HasLabComponent
+                    })
+                    .FirstOrDefaultAsync();
+
+                if (course == null)
+                {
+                    return NotFound(new { message = "Course not found." });
+                }
+
+                // ---------- STEP 3: READ THE SELECTED TUTOR IDS ----------
+                // Accepts "3,7,9" (comma / semicolon / pipe / space separated).
+
+                var selectedIds = new List<int>();
+
+                if (!string.IsNullOrWhiteSpace(tutorIds))
+                {
+                    foreach (var part in tutorIds.Split(
+                        new[] { ',', ';', '|', ' ' },
+                        StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (int.TryParse(part.Trim(), out int parsedId) &&
+                            parsedId > 0 &&
+                            !selectedIds.Contains(parsedId))
+                        {
+                            selectedIds.Add(parsedId);
+                        }
+                    }
+                }
+
+                if (selectedIds.Count < MinCompare)
+                {
+                    return BadRequest(new
+                    {
+                        message = "Select at least 2 tutors to compare.",
+                        minimum = MinCompare,
+                        selected = selectedIds.Count
+                    });
+                }
+
+                if (selectedIds.Count > MaxCompare)
+                {
+                    return BadRequest(new
+                    {
+                        message = "You can compare a maximum of 3 tutors.",
+                        maximum = MaxCompare,
+                        selected = selectedIds.Count
+                    });
+                }
+
+                // ---------- STEP 4: TUTOR DETAILS FOR THIS COURSE ----------
+
+                var tutorRows = await
+                (
+                    from t in db.Tutors.AsNoTracking()
+
+                    join u in db.Users.AsNoTracking()
+                        on t.UserId equals u.UserId
+
+                    join tc in db.TutorCourses.AsNoTracking()
+                        on t.TutorId equals tc.TutorId
+
+                    join rate in db.TutorCourseRates.AsNoTracking()
+                        on new { t.TutorId, CourseId = courseId }
+                        equals new { rate.TutorId, rate.CourseId }
+                        into rates
+
+                    from rate in rates.DefaultIfEmpty()
+
+                    where
+                        selectedIds.Contains(t.TutorId) &&
+                        tc.CourseId == courseId &&
+                        tc.GradeVerificationStatus != "Rejected" &&
+                        (t.Status == "Approved" || t.Status == "Active") &&
+                        u.AccountStatus == "Active"
+
+                    select new
+                    {
+                        TutorId = t.TutorId,
+                        TutorName = u.FullName,
+                        Qualification = t.Qualification,
+                        Experience = t.Experience,
+                        TeachingMode = t.TeachingMode,
+                        TutorStatus = t.Status,
+                        Location = t.Location,
+                        Latitude = t.Latitude,
+                        Longitude = t.Longitude,
+                        Radius = t.Radius,
+
+                        Institute = tc.Institute,
+                        Grade = tc.Grade,
+                        LabCompleted = tc.LabCompleted,
+                        GradeVerificationStatus = tc.GradeVerificationStatus,
+
+                        HourlyRate = rate == null
+                            ? (decimal?)null
+                            : rate.HourlyRate
+                    }
+                ).ToListAsync();
+
+                // One row per tutor (a tutor can have more than one rate row).
+                var tutors = tutorRows
+                    .GroupBy(x => x.TutorId)
+                    .Select(g => g.First())
+                    .ToList();
+
+                if (tutors.Count < MinCompare)
+                {
+                    return NotFound(new
+                    {
+                        message = "The selected tutors are not available for this course.",
+                        found = tutors.Count,
+                        minimum = MinCompare
+                    });
+                }
+
+                var tutorIdList = tutors.Select(x => x.TutorId).ToList();
+
+                // ---------- STEP 5: RATINGS / REVIEWS ----------
+
+                var ratings = await db.Feedbacks
+                    .AsNoTracking()
+                    .Where(f =>
+                        f.FeedbackBy == "Student" &&
+                        f.CourseId == courseId &&
+                        f.Rating.HasValue &&
+                        f.TutorId.HasValue &&
+                        tutorIdList.Contains(f.TutorId.Value))
+                    .GroupBy(f => f.TutorId)
+                    .Select(g => new
+                    {
+                        TutorId = g.Key,
+                        // AVG over the nullable column; null ratings are
+                        // already filtered out above.
+                        AverageRating = g.Average(x => x.Rating),
+                        TotalReviews = g.Count()
+                    })
+                    .ToListAsync();
+
+                var ratingsLookup = ratings
+                    .Where(r => r.TutorId.HasValue)
+                    .ToDictionary(r => r.TutorId!.Value);
+
+                // ---------- STEP 6: DISTANCE (existing TravelTimeService) ----------
+
+                double? studentLat = student.Latitude;
+                double? studentLng = student.Longitude;
+
+                bool hasStudentLocation =
+                    studentLat.HasValue &&
+                    studentLng.HasValue &&
+                    TravelTimeService.IsValidCoordinate(studentLat, studentLng);
+
+                var destinations = new List<TravelDestination>();
+
+                if (hasStudentLocation)
+                {
+                    foreach (var t in tutors)
+                    {
+                        if (TravelTimeService.IsValidCoordinate(t.Latitude, t.Longitude))
+                        {
+                            destinations.Add(new TravelDestination(
+                                t.TutorId,
+                                t.Latitude!.Value,
+                                t.Longitude!.Value));
+                        }
+                    }
+                }
+
+                var travelEstimates = new Dictionary<int, TravelEstimateResult>();
+
+                if (hasStudentLocation && destinations.Count > 0)
+                {
+                    try
+                    {
+                        travelEstimates =
+                            await _travelTimeService.GetDrivingTravelEstimatesAsync(
+                                studentLat!.Value,
+                                studentLng!.Value,
+                                destinations,
+                                HttpContext?.RequestAborted ?? CancellationToken.None);
+                    }
+                    catch
+                    {
+                        // Travel time is optional for comparison - never fail
+                        // the screen because the routing provider is down.
+                        travelEstimates = new Dictionary<int, TravelEstimateResult>();
+                    }
+                }
+
+                // ---------- STEP 7: BUILD THE COMPARISON PAYLOAD ----------
+
+                var result = tutors
+                    .Select(t =>
+                    {
+                        bool hasTutorLocation = TravelTimeService.IsValidCoordinate(
+                            t.Latitude,
+                            t.Longitude);
+
+                        double? distanceKm = null;
+                        int? travelTimeMinutes = null;
+                        double? straightLineKm = null;
+                        string travelStatus;
+                        string travelMessage;
+
+                        if (!hasTutorLocation)
+                        {
+                            travelStatus = "location_unavailable";
+                            travelMessage = "Tutor location is unavailable.";
+                        }
+                        else if (!hasStudentLocation)
+                        {
+                            travelStatus = "location_unavailable";
+                            travelMessage = "Your location is not available.";
+                        }
+                        else
+                        {
+                            straightLineKm = Math.Round(
+                                CalculateDistance(
+                                    studentLat!.Value,
+                                    studentLng!.Value,
+                                    t.Latitude!.Value,
+                                    t.Longitude!.Value),
+                                2);
+
+                            if (travelEstimates.TryGetValue(t.TutorId, out var estimate))
+                            {
+                                travelStatus = estimate.Status;
+                                travelMessage = estimate.Message ?? string.Empty;
+
+                                if (estimate.Status == "ok")
+                                {
+                                    distanceKm = estimate.DistanceKm;
+                                    travelTimeMinutes = estimate.TravelTimeMinutes;
+                                }
+                            }
+                            else
+                            {
+                                travelStatus = "routing_error";
+                                travelMessage = "Unable to calculate road travel time right now.";
+                            }
+                        }
+
+                        ratingsLookup.TryGetValue(t.TutorId, out var ratingInfo);
+
+                        double averageRating = Math.Round(
+                            ratingInfo?.AverageRating ?? 0,
+                            1);
+
+                        int totalReviews = ratingInfo?.TotalReviews ?? 0;
+
+                        return new
+                        {
+                            tutor_id = t.TutorId,
+                            tutor_name = t.TutorName,
+
+                            // The schema has no profile-picture column, so the
+                            // app keeps drawing its existing initials avatar.
+                            profile_picture_url = (string?)null,
+
+                            qualification = t.Qualification,
+                            experience = t.Experience,
+                            hourly_rate = t.HourlyRate,
+                            teaching_mode = t.TeachingMode,
+                            tutor_status = t.TutorStatus,
+
+                            institute = t.Institute,
+                            grade = t.Grade,
+                            lab_completed = t.LabCompleted,
+                            grade_verification_status = t.GradeVerificationStatus,
+
+                            location = string.IsNullOrWhiteSpace(t.Location)
+                                ? (hasTutorLocation ? (string?)null : "Location unavailable")
+                                : t.Location,
+
+                            latitude = hasTutorLocation ? t.Latitude : (double?)null,
+                            longitude = hasTutorLocation ? t.Longitude : (double?)null,
+                            is_location_available = hasTutorLocation,
+                            tutor_radius = t.Radius,
+
+                            distance_km = distanceKm,
+                            straight_line_distance_km = straightLineKm,
+                            travel_time_minutes = travelTimeMinutes,
+                            travel_mode = "driving",
+                            travel_status = travelStatus,
+                            travel_message = travelMessage,
+
+                            average_rating = averageRating,
+                            total_reviews = totalReviews
+                        };
+                    })
+                    .OrderBy(x => selectedIds.IndexOf(x.tutor_id))
+                    .ToList();
+
+                var foundIds = result.Select(x => x.tutor_id).ToList();
+
+                var missingIds = selectedIds
+                    .Where(id => !foundIds.Contains(id))
+                    .ToList();
+
+                // ---------- STEP 8: RESPONSE ----------
+
+                return Ok(new
+                {
+                    course_id = course.CourseId,
+                    course_title = course.CourseTitle,
+                    has_lab_component = course.HasLabComponent,
+
+                    minimum_required = MinCompare,
+                    maximum_allowed = MaxCompare,
+                    total_tutors = result.Count,
+                    missing_tutor_ids = missingIds,
+
+                    student_location_available = hasStudentLocation,
+                    student_location = new
+                    {
+                        location = student.Location,
+                        latitude = studentLat,
+                        longitude = studentLng
+                    },
+
+                    tutors = result
+                });
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("COMPARE TUTORS ERROR: " + ex.ToString());
+
+                return StatusCode(500, new
+                {
+                    message = "An error occurred while comparing tutors.",
+                    error = ex.Message
+                });
+            }
+        }
+
+        // =============================================================
+        // TUTOR PROFILE  (used by "View Profile" on the Compare screen)
+        // -------------------------------------------------------------
+        // Read-only detail view built from existing tables:
+        // Tutor, Users, Tutor_Course, Tutor_Course_Rate, Feedback,
+        // Tutor_Previous_Teacher, Tutor_Course_Programming_Language.
+        // =============================================================
+
+        [Authorize]
+        [HttpGet("tutor-profile/{tutorId:int}")]
+        public async Task<IActionResult> GetTutorProfile(int tutorId,[FromQuery] int? courseId = null)
+        {
+            try
+            {
+                // ---------- STEP 1: VERIFY STUDENT ----------
+
+                var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier);
+
+                if (userIdClaim == null ||
+                    !int.TryParse(userIdClaim.Value, out int userId))
+                {
+                    return Unauthorized(new { message = "Invalid token or user ID." });
+                }
+
+                var student = await db.Students
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(s => s.UserId == userId);
+
+                if (student == null)
+                {
+                    return Unauthorized(new { message = "Student account not found." });
+                }
+
+                // ---------- STEP 2: TUTOR ----------
+
+                var tutor = await
+                (
+                    from t in db.Tutors.AsNoTracking()
+
+                    join u in db.Users.AsNoTracking()
+                        on t.UserId equals u.UserId
+
+                    where
+                        t.TutorId == tutorId &&
+                        (t.Status == "Approved" || t.Status == "Active") &&
+                        u.AccountStatus == "Active"
+
+                    select new
+                    {
+                        t.TutorId,
+                        TutorName = u.FullName,
+                        t.Qualification,
+                        t.Experience,
+                        t.TeachingMode,
+                        t.Status,
+                        t.Location,
+                        t.Latitude,
+                        t.Longitude,
+                        t.Radius
+                    }
+                ).FirstOrDefaultAsync();
+
+                if (tutor == null)
+                {
+                    return NotFound(new { message = "Tutor not found." });
+                }
+
+                // ---------- STEP 3: COURSES + FEES ----------
+
+                var courses = await
+                (
+                    from tc in db.TutorCourses.AsNoTracking()
+
+                    join c in db.Courses.AsNoTracking()
+                        on tc.CourseId equals c.CourseId
+
+                    join rate in db.TutorCourseRates.AsNoTracking()
+                        on new { tc.TutorId, tc.CourseId }
+                        equals new { rate.TutorId, rate.CourseId }
+                        into rates
+
+                    from rate in rates.DefaultIfEmpty()
+
+                    where
+                        tc.TutorId == tutorId &&
+                        tc.GradeVerificationStatus != "Rejected"
+
+                    orderby c.CourseTitle
+
+                    select new
+                    {
+                        course_id = c.CourseId,
+                        course_title = c.CourseTitle,
+                        hourly_rate = rate == null ? (decimal?)null : rate.HourlyRate,
+                        grade = tc.Grade,
+                        institute = tc.Institute,
+                        is_completed = tc.IsCompleted,
+                        completed_date = tc.CompletedDate,
+                        lab_completed = tc.LabCompleted,
+                        verification_status = tc.GradeVerificationStatus
+                    }
+                ).ToListAsync();
+
+                // ---------- STEP 4: RATINGS / REVIEWS ----------
+
+                var feedbacks = await db.Feedbacks
+                    .AsNoTracking()
+                    .Where(f =>
+                        f.TutorId == tutorId &&
+                        f.FeedbackBy == "Student")
+                    .OrderByDescending(f => f.FeedbackDate)
+                    .Select(f => new
+                    {
+                        f.FeedbackId,
+                        f.Rating,
+                        f.Comment,
+                        f.FeedbackDate,
+                        f.CourseId
+                    })
+                    .ToListAsync();
+
+                var ratedFeedbacks = feedbacks
+                    .Where(f => f.Rating.HasValue)
+                    .ToList();
+
+                double averageRating = ratedFeedbacks.Count > 0
+                    ? Math.Round(ratedFeedbacks.Average(f => f.Rating!.Value), 1)
+                    : 0;
+
+                int totalReviews = ratedFeedbacks.Count;
+
+                double courseAverageRating = 0;
+                int courseTotalReviews = 0;
+
+                if (courseId.HasValue)
+                {
+                    var scoped = ratedFeedbacks
+                        .Where(f => f.CourseId == courseId.Value)
+                        .ToList();
+
+                    courseTotalReviews = scoped.Count;
+
+                    courseAverageRating = scoped.Count > 0
+                        ? Math.Round(scoped.Average(f => f.Rating!.Value), 1)
+                        : 0;
+                }
+
+                // ---------- STEP 5: PREVIOUS TEACHERS ----------
+
+                var previousTeachers = await db.TutorPreviousTeachers
+                    .AsNoTracking()
+                    .Where(x =>
+                        x.TutorId == tutorId &&
+                        (!courseId.HasValue ||
+                         x.CourseId == null ||
+                         x.CourseId == courseId.Value))
+                    .Select(x => new
+                    {
+                        previous_teacher_id = x.PreviousTeacherId,
+                        teacher_name = x.TeacherName,
+                        institute = x.Institute,
+                        course_id = x.CourseId,
+                        study_year = x.StudyYear,
+                        description = x.Description
+                    })
+                    .ToListAsync();
+
+                // ---------- STEP 6: PROGRAMMING LANGUAGES ----------
+
+                var languages = await
+                (
+                    from tpl in db.TutorCourseProgrammingLanguages.AsNoTracking()
+
+                    join pl in db.ProgrammingLanguages.AsNoTracking()
+                        on tpl.LanguageId equals pl.LanguageId
+
+                    where
+                        tpl.TutorId == tutorId &&
+                        pl.Status == true &&
+                        (!courseId.HasValue || tpl.CourseId == courseId.Value)
+
+                    select new
+                    {
+                        course_id = tpl.CourseId,
+                        language_id = pl.LanguageId,
+                        language_name = pl.LanguageName
+                    }
+                ).ToListAsync();
+
+                // ---------- STEP 7: STUDENT REVIEWS ----------
+
+                var reviews = feedbacks
+                    .Where(f =>
+                        f.Rating.HasValue &&
+                        !string.IsNullOrWhiteSpace(f.Comment))
+                    .Take(10)
+                    .Select(f => new
+                    {
+                        rating = f.Rating,
+                        comment = f.Comment,
+                        feedback_date = f.FeedbackDate,
+                        course_id = f.CourseId
+                    })
+                    .ToList();
+
+                // ---------- STEP 8: RESPONSE ----------
+
+                return Ok(new
+                {
+                    tutor_id = tutor.TutorId,
+                    tutor_name = tutor.TutorName,
+
+                    // No profile-picture column exists in the schema; the app
+                    // keeps using its initials avatar.
+                    profile_picture_url = (string?)null,
+
+                    qualification = tutor.Qualification,
+                    experience = tutor.Experience,
+                    teaching_mode = tutor.TeachingMode,
+                    tutor_status = tutor.Status,
+
+                    location = tutor.Location,
+                    latitude = tutor.Latitude,
+                    longitude = tutor.Longitude,
+                    tutor_radius = tutor.Radius,
+
+                    average_rating = averageRating,
+                    total_reviews = totalReviews,
+
+                    selected_course_id = courseId,
+                    selected_course_rating = courseAverageRating,
+                    selected_course_total_reviews = courseTotalReviews,
+
+                    courses = courses,
+                    previous_teachers = previousTeachers,
+                    programming_languages = languages,
+                    reviews = reviews
+                });
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("TUTOR PROFILE ERROR: " + ex.ToString());
+
+                return StatusCode(500, new
+                {
+                    message = "An error occurred while loading the tutor profile.",
                     error = ex.Message
                 });
             }
@@ -1527,8 +2268,11 @@ namespace HouseofTutorAPI.Controllers
                 // STEP 1: VALIDATE COURSE
                 // =====================================================
 
-                var courseExists = await db.Courses
-                    .AnyAsync(c => c.CourseId == courseId);
+                var selectedCourseTitle = await db.Courses
+                    .Where(c => c.CourseId == courseId)
+                    .Select(c => c.CourseTitle)
+                    .FirstOrDefaultAsync();
+                var courseExists = selectedCourseTitle != null;
 
                 if (!courseExists)
                 {
@@ -2069,12 +2813,74 @@ namespace HouseofTutorAPI.Controllers
                 var ratingsLookup = tutorRatings.ToDictionary(r => r.TutorId);
 
                 // =====================================================
-                // STEP 8: BUILD RESULT
+                // STEP 8: BUILD RESULT & OPTIONAL TRAVEL ESTIMATE
                 // =====================================================
+
+                bool studentHasLocation = TravelTimeService.IsValidCoordinate(
+                    student.Latitude,
+                    student.Longitude);
+
+                var nonVisitingTravelEstimates = new Dictionary<int, TravelEstimateResult>();
+
+                if (studentHasLocation)
+                {
+                    var travelTargets = tutorsWithCommonSlots
+                        .Where(x => TravelTimeService.IsValidCoordinate(x.Tutor.Latitude, x.Tutor.Longitude))
+                        .Select(x => new TravelDestination(
+                            x.TutorId,
+                            x.Tutor.Latitude!.Value,
+                            x.Tutor.Longitude!.Value))
+                        .ToList();
+
+                    if (travelTargets.Count > 0)
+                    {
+                        nonVisitingTravelEstimates = await _travelTimeService.GetDrivingTravelEstimatesAsync(
+                            student.Latitude!.Value,
+                            student.Longitude!.Value,
+                            travelTargets,
+                            HttpContext?.RequestAborted ?? CancellationToken.None);
+                    }
+                }
 
                 var result = tutorsWithCommonSlots
                     .Select(x =>
                     {
+                        bool tutorHasLocation = TravelTimeService.IsValidCoordinate(
+                            x.Tutor.Latitude,
+                            x.Tutor.Longitude);
+
+                        double? distanceKm = null;
+                        int? travelTimeMinutes = null;
+                        string travelStatus;
+                        string? travelMessage;
+
+                        if (!tutorHasLocation)
+                        {
+                            travelStatus = "location_unavailable";
+                            travelMessage = "Tutor location is unavailable.";
+                        }
+                        else if (!studentHasLocation)
+                        {
+                            travelStatus = "location_unavailable";
+                            travelMessage = "Student location is unavailable.";
+                        }
+                        else if (nonVisitingTravelEstimates.TryGetValue(x.TutorId, out var estimate))
+                        {
+                            travelStatus = estimate.Status;
+                            travelMessage = estimate.Message;
+
+                            if (estimate.Status == "ok")
+                            {
+                                distanceKm = estimate.DistanceKm;
+                                travelTimeMinutes = estimate.TravelTimeMinutes;
+                            }
+                        }
+                        else
+                        {
+                            travelStatus = "routing_error";
+                            travelMessage = "Unable to calculate road travel time right now.";
+                        }
+
                         ratingsLookup.TryGetValue(
                             x.TutorId,
                             out var ratingInfo);
@@ -2112,6 +2918,18 @@ namespace HouseofTutorAPI.Controllers
                             tutor_name = x.User.FullName,
 
                             location = x.Tutor.Location,
+                            latitude = tutorHasLocation ? x.Tutor.Latitude : (double?)null,
+                            longitude = tutorHasLocation ? x.Tutor.Longitude : (double?)null,
+                            is_location_available = tutorHasLocation,
+                            // No profile image field/path exists in the current SQL schema.
+                            profile_picture_url = (string?)null,
+                            subject = selectedCourseTitle,
+                            distance = distanceKm,
+                            distance_km = distanceKm,
+                            travel_time_minutes = travelTimeMinutes,
+                            travel_mode = "driving",
+                            travel_status = travelStatus,
+                            travel_message = travelMessage,
 
                             qualification = x.Tutor.Qualification,
 
