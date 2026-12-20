@@ -83,6 +83,10 @@ builder.Services.AddCors(options =>
 });
 
 // SERVICES
+// TravelTimeService requires IMemoryCache; without this registration,
+// ASP.NET cannot construct StudentController and every Student endpoint
+// returns HTTP 500 before its action method runs.
+builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient<ITravelTimeService, TravelTimeService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(10);
@@ -117,6 +121,7 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+
 
 
 
