@@ -6,9 +6,9 @@ namespace HouseofTutorAPI.Services
 {
     public interface ITravelTimeService
     {
-        Task<Dictionary<int, TravelEstimateResult>> GetDrivingTravelEstimatesAsync(double originLat,double originLng,IReadOnlyList<TravelDestination> destinations,CancellationToken cancellationToken = default);
+        Task<Dictionary<int, TravelEstimateResult>> GetDrivingTravelEstimatesAsync(double originLat, double originLng, IReadOnlyList<TravelDestination> destinations, CancellationToken cancellationToken = default);
 
-        Task<TravelEstimateResult> GetDrivingTravelEstimateAsync(double originLat,double originLng,double destLat,double destLng,CancellationToken cancellationToken = default);
+        Task<TravelEstimateResult> GetDrivingTravelEstimateAsync(double originLat, double originLng, double destLat, double destLng, CancellationToken cancellationToken = default);
     }
 
     public sealed record TravelDestination(int TutorId, double Latitude, double Longitude);
@@ -31,6 +31,8 @@ namespace HouseofTutorAPI.Services
         private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(8);
         private static readonly TimeSpan SuccessCacheDuration = TimeSpan.FromMinutes(30);
         private static readonly TimeSpan UnavailableCacheDuration = TimeSpan.FromMinutes(5);
+        private const double ApproximateRoadDetourFactor = 1.30;
+        private const double ApproximateCitySpeedKph = 30.0;
 
         private readonly HttpClient _httpClient;
         private readonly IMemoryCache _cache;
@@ -224,7 +226,7 @@ namespace HouseofTutorAPI.Services
                     {
                         _cache.Set(item.CacheKey, estimate, SuccessCacheDuration);
                     }
-                    else if (estimate.Status == "route_unavailable")
+                    else if (estimate.Status == "route_unavailable" || estimate.Status == "estimated_fallback")
                     {
                         _cache.Set(item.CacheKey, estimate, UnavailableCacheDuration);
                     }
@@ -395,15 +397,10 @@ namespace HouseofTutorAPI.Services
                 _logger.LogWarning(ex, "OSRM table API request failed.");
             }
 
-            var fallbackError = new TravelEstimateResult
-            {
-                Status = "routing_error",
-                Message = "Unable to calculate road travel time right now."
-            };
-
             foreach (var item in batch)
             {
-                batchResults[item.CacheKey] = fallbackError;
+                batchResults[item.CacheKey] = BuildApproximateFallbackResult(
+                    originLat, originLng, item.Lat, item.Lng);
             }
 
             return batchResults;
@@ -535,11 +532,46 @@ namespace HouseofTutorAPI.Services
                 _logger.LogWarning(ex, "OSRM route API request failed.");
             }
 
+            return BuildApproximateFallbackResult(originLat, originLng, destLat, destLng);
+        }
+
+        private static TravelEstimateResult BuildApproximateFallbackResult(
+            double originLat, double originLng, double destLat, double destLng)
+        {
+            if (!IsValidCoordinate(originLat, originLng) || !IsValidCoordinate(destLat, destLng))
+            {
+                return new TravelEstimateResult
+                {
+                    Status = "location_unavailable",
+                    Message = "Location coordinates are unavailable."
+                };
+            }
+
+            var straightLineKm = CalculateGreatCircleDistanceKm(originLat, originLng, destLat, destLng);
+            var approximateRoadKm = straightLineKm * ApproximateRoadDetourFactor;
+            var minutes = straightLineKm < 0.05
+                ? 1
+                : Math.Max(1, (int)Math.Ceiling(approximateRoadKm / ApproximateCitySpeedKph * 60.0));
+
             return new TravelEstimateResult
             {
-                Status = "routing_error",
-                Message = "Unable to calculate road travel time right now."
+                DistanceKm = Math.Round(approximateRoadKm, 2, MidpointRounding.AwayFromZero),
+                TravelTimeMinutes = minutes,
+                TravelMode = "driving (approximate)",
+                Status = "estimated_fallback",
+                Message = "Approximate estimate based on straight-line distance; live road routing was unavailable."
             };
+        }
+
+        private static double CalculateGreatCircleDistanceKm(double lat1, double lon1, double lat2, double lon2)
+        {
+            const double earthRadiusKm = 6371.0088;
+            static double ToRadians(double degrees) => degrees * Math.PI / 180.0;
+            var dLat = ToRadians(lat2 - lat1);
+            var dLon = ToRadians(lon2 - lon1);
+            var a = Math.Pow(Math.Sin(dLat / 2), 2) +
+                    Math.Cos(ToRadians(lat1)) * Math.Cos(ToRadians(lat2)) * Math.Pow(Math.Sin(dLon / 2), 2);
+            return earthRadiusKm * 2 * Math.Asin(Math.Min(1, Math.Sqrt(a)));
         }
 
         private static TravelEstimateResult BuildSuccessResult(double meters, double seconds)

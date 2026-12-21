@@ -861,7 +861,7 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("search-by-time-location-visiting-tutor")]
-        public async Task<IActionResult> SearchTutorByTimeAndLocation(double? userLat = null,double? userLng = null,int courseId = 0,string sortBy = "feedback")
+        public async Task<IActionResult> SearchTutorByTimeAndLocation(double? userLat = null, double? userLng = null, int courseId = 0, string sortBy = "feedback")
         {
             try
             {
@@ -1403,7 +1403,7 @@ namespace HouseofTutorAPI.Controllers
                             travelStatus = estimate.Status;
                             travelMessage = estimate.Message;
 
-                            if (estimate.Status == "ok")
+                            if (estimate.DistanceKm.HasValue || estimate.TravelTimeMinutes.HasValue)
                             {
                                 distanceKm = estimate.DistanceKm;
                                 travelTimeMinutes = estimate.TravelTimeMinutes;
@@ -1603,7 +1603,7 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("compare-tutors")]
-        public async Task<IActionResult> CompareTutors([FromQuery] int courseId,[FromQuery] string? tutorIds = null)
+        public async Task<IActionResult> CompareTutors([FromQuery] int courseId, [FromQuery] string? tutorIds = null)
         {
             try
             {
@@ -1872,7 +1872,7 @@ namespace HouseofTutorAPI.Controllers
                                 travelStatus = estimate.Status;
                                 travelMessage = estimate.Message ?? string.Empty;
 
-                                if (estimate.Status == "ok")
+                                if (estimate.DistanceKm.HasValue || estimate.TravelTimeMinutes.HasValue)
                                 {
                                     distanceKm = estimate.DistanceKm;
                                     travelTimeMinutes = estimate.TravelTimeMinutes;
@@ -1988,7 +1988,7 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("tutor-profile/{tutorId:int}")]
-        public async Task<IActionResult> GetTutorProfile(int tutorId,[FromQuery] int? courseId = null)
+        public async Task<IActionResult> GetTutorProfile(int tutorId, [FromQuery] int? courseId = null)
         {
             try
             {
@@ -2869,7 +2869,7 @@ namespace HouseofTutorAPI.Controllers
                             travelStatus = estimate.Status;
                             travelMessage = estimate.Message;
 
-                            if (estimate.Status == "ok")
+                            if (estimate.DistanceKm.HasValue || estimate.TravelTimeMinutes.HasValue)
                             {
                                 distanceKm = estimate.DistanceKm;
                                 travelTimeMinutes = estimate.TravelTimeMinutes;
@@ -10013,7 +10013,6 @@ namespace HouseofTutorAPI.Controllers
         public double? Longitude { get; set; }
     }
 }
-
 
 
 
