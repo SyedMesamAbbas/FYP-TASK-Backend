@@ -1,5 +1,6 @@
 ﻿using HouseofTutorAPI.Models;
 using HouseofTutorAPI.Services;
+using HouseofTutorAPI.Hubs;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -36,6 +37,21 @@ builder.Services
                 )
             )
         };
+
+        // SignalR's WebSocket transport sends the JWT as access_token in the
+        // query string. Read it only on the chat hub path; regular API calls
+        // continue to use the Authorization: Bearer header.
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                var accessToken = context.Request.Query["access_token"];
+                var path = context.HttpContext.Request.Path;
+                if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs/chat"))
+                    context.Token = accessToken;
+                return Task.CompletedTask;
+            }
+        };
     });
 
 // FILE UPLOAD
@@ -54,9 +70,10 @@ builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MinResponseDataRate = null;
 });
 
-builder.WebHost.UseUrls("http://0.0.0.0:5000");
+builder.WebHost.UseUrls("http://0.0.0.0:5058");
 // CONTROLLERS
 builder.Services.AddControllers();
+builder.Services.AddSignalR();
 
 // SWAGGER
 builder.Services.AddEndpointsApiExplorer();
@@ -73,7 +90,7 @@ builder.Services.AddDbContext<HouseofTutorContext>(options =>
 // CORS
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("AllowReactNative", policy =>
+    options.AddPolicy("AllowFlutter", policy =>
     {
         policy
             .AllowAnyOrigin()
@@ -83,21 +100,17 @@ builder.Services.AddCors(options =>
 });
 
 // SERVICES
-// TravelTimeService requires IMemoryCache; without this registration,
-// ASP.NET cannot construct StudentController and every Student endpoint
-// returns HTTP 500 before its action method runs.
 builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient<GeoService>();
 builder.Services.AddHttpClient<ITravelTimeService, TravelTimeService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(10);
 });
-builder.Services.AddHttpClient<GeoService>();
 builder.Services.AddScoped<CourseLeaveService>();
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddHostedService<UpcomingClassNotificationService>();
 builder.Services.AddHostedService<TutorRequestQueueService>();
 builder.Services.AddHostedService<ClassReminderService>();
-
 
 // BUILD
 var app = builder.Build();
@@ -112,15 +125,25 @@ if (app.Environment.IsDevelopment())
 
 app.UseRouting();
 
-app.UseCors("AllowReactNative");
+app.UseCors("AllowFlutter");
 
 app.UseAuthentication();
 app.UseMiddleware<AccountStatusMiddleware>();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapHub<ChatHub>("/hubs/chat");
 
 app.Run();
+
+
+
+
+
+
+
+
+
 
 
 
@@ -255,10 +278,21 @@ app.Run();
 //});
 
 //// SERVICES
+//// TravelTimeService requires IMemoryCache; without this registration,
+//// ASP.NET cannot construct StudentController and every Student endpoint
+//// returns HTTP 500 before its action method runs.
+//builder.Services.AddMemoryCache();
+//builder.Services.AddHttpClient<ITravelTimeService, TravelTimeService>(client =>
+//{
+//    client.Timeout = TimeSpan.FromSeconds(10);
+//});
 //builder.Services.AddHttpClient<GeoService>();
 //builder.Services.AddScoped<CourseLeaveService>();
+//builder.Services.AddScoped<NotificationService>();
+//builder.Services.AddHostedService<UpcomingClassNotificationService>();
 //builder.Services.AddHostedService<TutorRequestQueueService>();
 //builder.Services.AddHostedService<ClassReminderService>();
+
 
 //// BUILD
 //var app = builder.Build();
@@ -417,7 +451,9 @@ app.Run();
 
 ////// SERVICES
 ////builder.Services.AddHttpClient<GeoService>();
+////builder.Services.AddScoped<CourseLeaveService>();
 ////builder.Services.AddHostedService<TutorRequestQueueService>();
+////builder.Services.AddHostedService<ClassReminderService>();
 
 ////// BUILD
 ////var app = builder.Build();
@@ -441,16 +477,6 @@ app.Run();
 ////app.MapControllers();
 
 ////app.Run();
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -604,6 +630,7 @@ app.Run();
 //////app.UseCors("AllowReactNative");
 
 //////app.UseAuthentication();
+//////app.UseMiddleware<AccountStatusMiddleware>();
 //////app.UseAuthorization();
 
 //////app.MapControllers();
@@ -623,10 +650,57 @@ app.Run();
 
 
 
-////////using HouseofTutorAPI.Models;
-////////using Microsoft.EntityFrameworkCore;
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+////////using HouseofTutorAPI.Models;
+////////using HouseofTutorAPI.Services;
 ////////using Microsoft.AspNetCore.Authentication.JwtBearer;
+////////using Microsoft.AspNetCore.Http.Features;
+////////using Microsoft.AspNetCore.Server.Kestrel.Core;
+////////using Microsoft.EntityFrameworkCore;
 ////////using Microsoft.IdentityModel.Tokens;
 ////////using System.Text;
 
@@ -634,10 +708,9 @@ app.Run();
 
 ////////var jwtSettings = builder.Configuration.GetSection("Jwt");
 
-////////// -------------------------
-////////// JWT Authentication
-////////// -------------------------
-////////builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+////////// JWT
+////////builder.Services
+////////    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 ////////    .AddJwtBearer(options =>
 ////////    {
 ////////        options.RequireHttpsMetadata = false;
@@ -652,64 +725,77 @@ app.Run();
 
 ////////            ValidIssuer = jwtSettings["Issuer"],
 ////////            ValidAudience = jwtSettings["Audience"],
+
 ////////            IssuerSigningKey = new SymmetricSecurityKey(
-////////                Encoding.UTF8.GetBytes(jwtSettings["Key"])
+////////                Encoding.UTF8.GetBytes(
+////////                    jwtSettings["Key"] ??
+////////                    throw new InvalidOperationException("JWT Key is missing.")
+////////                )
 ////////            )
 ////////        };
 ////////    });
 
-////////// -------------------------
-////////// 1️⃣ Add services to the container
-////////// -------------------------
+////////// FILE UPLOAD
+////////builder.Services.Configure<FormOptions>(options =>
+////////{
+////////    options.MultipartBodyLengthLimit = 100 * 1024 * 1024;
+////////    options.ValueLengthLimit = int.MaxValue;
+////////    options.MultipartHeadersLengthLimit = int.MaxValue;
+////////});
+
+////////// KESTREL
+////////builder.WebHost.ConfigureKestrel(options =>
+////////{
+////////    options.Limits.MaxRequestBodySize = 100 * 1024 * 1024;
+////////    options.Limits.MinRequestBodyDataRate = null;
+////////    options.Limits.MinResponseDataRate = null;
+////////});
+
+////////builder.WebHost.UseUrls("http://0.0.0.0:5000");
+////////// CONTROLLERS
 ////////builder.Services.AddControllers();
 
-////////// Swagger
+////////// SWAGGER
 ////////builder.Services.AddEndpointsApiExplorer();
 ////////builder.Services.AddSwaggerGen();
 
-////////// -------------------------
-////////// 2️⃣ Add DbContext
-////////// -------------------------
+////////// DATABASE
 ////////builder.Services.AddDbContext<HouseofTutorContext>(options =>
-////////    options.UseSqlServer(builder.Configuration.GetConnectionString("dbcs"))
-////////);
-
-////////builder.Services.AddHttpClient<GeoService>();
-
-////////// -------------------------
-////////// 3️⃣ CORS (React Native)
-////////// -------------------------
-////////builder.Services.AddCors(options =>
 ////////{
-////////    options.AddPolicy("AllowReactNative",
-////////        policy =>
-////////        {
-////////            policy.AllowAnyOrigin()
-////////                  .AllowAnyMethod()
-////////                  .AllowAnyHeader();
-////////        });
+////////    options.UseSqlServer(
+////////        builder.Configuration.GetConnectionString("dbcs")
+////////    );
 ////////});
 
-////////// Load appsettings
-////////builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnChange: true);
+////////// CORS
+////////builder.Services.AddCors(options =>
+////////{
+////////    options.AddPolicy("AllowReactNative", policy =>
+////////    {
+////////        policy
+////////            .AllowAnyOrigin()
+////////            .AllowAnyMethod()
+////////            .AllowAnyHeader();
+////////    });
+////////});
 
-////////// -------------------------
-////////// 4️⃣ Build app
-////////// -------------------------
+////////// SERVICES
+////////builder.Services.AddHttpClient<GeoService>();
+////////builder.Services.AddHostedService<TutorRequestQueueService>();
+
+////////// BUILD
 ////////var app = builder.Build();
 
-////////// -------------------------
-////////// 5️⃣ Middleware pipeline
-////////// -------------------------
+////////app.UseStaticFiles();
+
 ////////if (app.Environment.IsDevelopment())
 ////////{
 ////////    app.UseSwagger();
 ////////    app.UseSwaggerUI();
 ////////}
 
-////////app.UseHttpsRedirection();
+////////app.UseRouting();
 
-////////// ✅ Use CORS
 ////////app.UseCors("AllowReactNative");
 
 ////////app.UseAuthentication();
@@ -717,7 +803,6 @@ app.Run();
 
 ////////app.MapControllers();
 
-////////// -------------------------
 ////////app.Run();
 
 
@@ -733,22 +818,7 @@ app.Run();
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 //////////using HouseofTutorAPI.Models;
-//////////using HouseofTutorAPI.Services;
 //////////using Microsoft.EntityFrameworkCore;
 
 //////////using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -756,8 +826,12 @@ app.Run();
 //////////using System.Text;
 
 //////////var builder = WebApplication.CreateBuilder(args);
+
 //////////var jwtSettings = builder.Configuration.GetSection("Jwt");
 
+//////////// -------------------------
+//////////// JWT Authentication
+//////////// -------------------------
 //////////builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 //////////    .AddJwtBearer(options =>
 //////////    {
@@ -795,33 +869,32 @@ app.Run();
 //////////    options.UseSqlServer(builder.Configuration.GetConnectionString("dbcs"))
 //////////);
 
+//////////builder.Services.AddHttpClient<GeoService>();
+
 //////////// -------------------------
-//////////// 3️⃣ ✅ ADD CORS (IMPORTANT)
+//////////// 3️⃣ CORS (React Native)
 //////////// -------------------------
 //////////builder.Services.AddCors(options =>
 //////////{
 //////////    options.AddPolicy("AllowReactNative",
 //////////        policy =>
 //////////        {
-//////////            policy.AllowAnyOrigin()   // allow mobile app
+//////////            policy.AllowAnyOrigin()
 //////////                  .AllowAnyMethod()
 //////////                  .AllowAnyHeader();
 //////////        });
 //////////});
+
+//////////// Load appsettings
 //////////builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnChange: true);
-//////////// -------------------------
-//////////// 4️⃣ Google Geocoding Service
-//////////// -------------------------
-//////////builder.Services.AddHttpClient<GeocodingService>();
-//////////builder.Services.AddHttpClient<GeoService>();
 
 //////////// -------------------------
-//////////// 5️⃣ Build app
+//////////// 4️⃣ Build app
 //////////// -------------------------
 //////////var app = builder.Build();
 
 //////////// -------------------------
-//////////// 6️⃣ Middleware pipeline
+//////////// 5️⃣ Middleware pipeline
 //////////// -------------------------
 //////////if (app.Environment.IsDevelopment())
 //////////{
@@ -831,8 +904,9 @@ app.Run();
 
 //////////app.UseHttpsRedirection();
 
-//////////// ✅ USE CORS HERE
+//////////// ✅ Use CORS
 //////////app.UseCors("AllowReactNative");
+
 //////////app.UseAuthentication();
 //////////app.UseAuthorization();
 
@@ -840,3 +914,124 @@ app.Run();
 
 //////////// -------------------------
 //////////app.Run();
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+////////////using HouseofTutorAPI.Models;
+////////////using HouseofTutorAPI.Services;
+////////////using Microsoft.EntityFrameworkCore;
+
+////////////using Microsoft.AspNetCore.Authentication.JwtBearer;
+////////////using Microsoft.IdentityModel.Tokens;
+////////////using System.Text;
+
+////////////var builder = WebApplication.CreateBuilder(args);
+////////////var jwtSettings = builder.Configuration.GetSection("Jwt");
+
+////////////builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+////////////    .AddJwtBearer(options =>
+////////////    {
+////////////        options.RequireHttpsMetadata = false;
+////////////        options.SaveToken = true;
+
+////////////        options.TokenValidationParameters = new TokenValidationParameters
+////////////        {
+////////////            ValidateIssuer = true,
+////////////            ValidateAudience = true,
+////////////            ValidateLifetime = true,
+////////////            ValidateIssuerSigningKey = true,
+
+////////////            ValidIssuer = jwtSettings["Issuer"],
+////////////            ValidAudience = jwtSettings["Audience"],
+////////////            IssuerSigningKey = new SymmetricSecurityKey(
+////////////                Encoding.UTF8.GetBytes(jwtSettings["Key"])
+////////////            )
+////////////        };
+////////////    });
+
+////////////// -------------------------
+////////////// 1️⃣ Add services to the container
+////////////// -------------------------
+////////////builder.Services.AddControllers();
+
+////////////// Swagger
+////////////builder.Services.AddEndpointsApiExplorer();
+////////////builder.Services.AddSwaggerGen();
+
+////////////// -------------------------
+////////////// 2️⃣ Add DbContext
+////////////// -------------------------
+////////////builder.Services.AddDbContext<HouseofTutorContext>(options =>
+////////////    options.UseSqlServer(builder.Configuration.GetConnectionString("dbcs"))
+////////////);
+
+////////////// -------------------------
+////////////// 3️⃣ ✅ ADD CORS (IMPORTANT)
+////////////// -------------------------
+////////////builder.Services.AddCors(options =>
+////////////{
+////////////    options.AddPolicy("AllowReactNative",
+////////////        policy =>
+////////////        {
+////////////            policy.AllowAnyOrigin()   // allow mobile app
+////////////                  .AllowAnyMethod()
+////////////                  .AllowAnyHeader();
+////////////        });
+////////////});
+////////////builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnChange: true);
+////////////// -------------------------
+////////////// 4️⃣ Google Geocoding Service
+////////////// -------------------------
+////////////builder.Services.AddHttpClient<GeocodingService>();
+////////////builder.Services.AddHttpClient<GeoService>();
+
+////////////// -------------------------
+////////////// 5️⃣ Build app
+////////////// -------------------------
+////////////var app = builder.Build();
+
+////////////// -------------------------
+////////////// 6️⃣ Middleware pipeline
+////////////// -------------------------
+////////////if (app.Environment.IsDevelopment())
+////////////{
+////////////    app.UseSwagger();
+////////////    app.UseSwaggerUI();
+////////////}
+
+////////////app.UseHttpsRedirection();
+
+////////////// ✅ USE CORS HERE
+////////////app.UseCors("AllowReactNative");
+////////////app.UseAuthentication();
+////////////app.UseAuthorization();
+
+////////////app.MapControllers();
+
+////////////// -------------------------
+////////////app.Run();
