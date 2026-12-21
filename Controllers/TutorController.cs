@@ -1688,17 +1688,22 @@ namespace HouseofTutorAPI.Controllers
                         });
                     }
 
-                    if (!course.AdminSetMinHourlyRate.HasValue ||
-                        !course.AdminSetMaxHourlyRate.HasValue)
+                    // Range depends on THIS tutor's TeachingMode:
+                    // Visiting pair for Visiting tutors, Non-Visiting pair
+                    // for Non-Visiting tutors, legacy pair as fallback.
+                    var applicableRange = FeeRangeHelper.ResolveApplicableRange(
+                        course, tutor.TeachingMode);
+
+                    if (applicableRange == null)
                     {
                         return BadRequest(new
                         {
-                            message = $"Hourly rate range is not configured for {course.CourseTitle}."
+                            message = $"Hourly rate range is not configured for {course.CourseTitle} for {FeeRangeHelper.Label(tutor.TeachingMode)} tutors. Please contact Admin."
                         });
                     }
 
-                    decimal minRate = course.AdminSetMinHourlyRate.Value;
-                    decimal maxRate = course.AdminSetMaxHourlyRate.Value;
+                    decimal minRate = applicableRange.Value.Min;
+                    decimal maxRate = applicableRange.Value.Max;
 
                     if (minRate <= 0 || maxRate <= 0 ||
                         minRate > maxRate)
@@ -1714,7 +1719,8 @@ namespace HouseofTutorAPI.Controllers
                     {
                         return BadRequest(new
                         {
-                            message = $"Rate for {course.CourseTitle} must be between Rs. {minRate:0.##} and Rs. {maxRate:0.##}.",
+                            message = $"Rate for {course.CourseTitle} must be between Rs. {minRate:0.##} and Rs. {maxRate:0.##} for {FeeRangeHelper.Label(tutor.TeachingMode)} tutors.",
+                            teaching_mode = tutor.TeachingMode,
                             course_id = course.CourseId,
                             course_name = course.CourseTitle,
                             min_rate = minRate,
@@ -1929,23 +1935,26 @@ namespace HouseofTutorAPI.Controllers
 
                     if (existingRate == null)
                     {
-                        db.TutorCourseRates.Add(new TutorCourseRate
+                        var newRate = new TutorCourseRate
                         {
                             TutorId = tutor.TutorId,
                             CourseId = item.CourseId,
 
-                            HourlyRate = item.HourlyRate,
+                            // Tutor's ACTUAL selected fee (shown to students)
+                            HourlyRate = item.HourlyRate
+                        };
 
-                            AdminSetMinHourlyRate = minRate,
-                            AdminSetMaxHourlyRate = maxRate
-                        });
+                        // Snapshot: legacy columns = applicable range,
+                        // plus both Visiting / Non-Visiting ranges.
+                        FeeRangeHelper.ApplySnapshot(newRate, course, (minRate, maxRate));
+
+                        db.TutorCourseRates.Add(newRate);
                     }
                     else
                     {
                         existingRate.HourlyRate = item.HourlyRate;
 
-                        existingRate.AdminSetMinHourlyRate = minRate;
-                        existingRate.AdminSetMaxHourlyRate = maxRate;
+                        FeeRangeHelper.ApplySnapshot(existingRate, course, (minRate, maxRate));
                     }
 
                     // =====================================
@@ -2175,6 +2184,7 @@ namespace HouseofTutorAPI.Controllers
                 });
             }
         }
+
 
         [Authorize]
         [HttpGet("my-courses")]

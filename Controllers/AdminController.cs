@@ -313,7 +313,6 @@ namespace HouseofTutorAPI.Controllers
             }
         }
 
-
         [HttpPut("block-student/{studentId}")]
         public async Task<IActionResult> BlockStudent(int studentId)
         {
@@ -703,8 +702,24 @@ namespace HouseofTutorAPI.Controllers
 
                 if (course == null)
                 {
-                    if (!dto.MinRate.HasValue ||
-                        !dto.MaxRate.HasValue)
+                    // Legacy pair is still accepted for backward
+                    // compatibility with old app versions. New app sends
+                    // Visiting + Non-Visiting pairs (and legacy = Non-Visiting).
+                    bool hasLegacyPair = dto.MinRate.HasValue && dto.MaxRate.HasValue;
+                    bool hasTypePairs = dto.VisitingMinRate.HasValue && dto.VisitingMaxRate.HasValue
+                                     && dto.NonVisitingMinRate.HasValue && dto.NonVisitingMaxRate.HasValue;
+
+                    var feeError = FeeRangeHelper.ValidateFeeRanges(
+                        dto.MinRate, dto.MaxRate,
+                        dto.VisitingMinRate, dto.VisitingMaxRate,
+                        dto.NonVisitingMinRate, dto.NonVisitingMaxRate);
+
+                    if (feeError != null)
+                    {
+                        return BadRequest(new { message = feeError });
+                    }
+
+                    if (!hasLegacyPair && !hasTypePairs)
                     {
                         return BadRequest(new
                         {
@@ -712,30 +727,31 @@ namespace HouseofTutorAPI.Controllers
                         });
                     }
 
-                    if (dto.MinRate.Value < 0 ||
-                        dto.MaxRate.Value < 0)
-                    {
-                        return BadRequest(new
-                        {
-                            message = "Rates cannot be negative."
-                        });
-                    }
-
-                    if (dto.MinRate.Value > dto.MaxRate.Value)
-                    {
-                        return BadRequest(new
-                        {
-                            message = "Minimum rate cannot be greater than maximum rate."
-                        });
-                    }
+                    // Legacy column = Non-Visiting range when only the new
+                    // pairs were supplied; type pairs default to the legacy
+                    // pair when only the legacy pair was supplied (old app).
+                    decimal legacyMin = dto.MinRate ?? dto.NonVisitingMinRate!.Value;
+                    decimal legacyMax = dto.MaxRate ?? dto.NonVisitingMaxRate!.Value;
 
                     course = new Course
                     {
                         CourseTitle = courseTitle,
 
-                        AdminSetMinHourlyRate = dto.MinRate.Value,
+                        AdminSetMinHourlyRate = legacyMin,
 
-                        AdminSetMaxHourlyRate = dto.MaxRate.Value,
+                        AdminSetMaxHourlyRate = legacyMax,
+
+                        VisitingAdminSetMinHourlyRate =
+                            dto.VisitingMinRate ?? legacyMin,
+
+                        VisitingAdminSetMaxHourlyRate =
+                            dto.VisitingMaxRate ?? legacyMax,
+
+                        NonVisitingAdminSetMinHourlyRate =
+                            dto.NonVisitingMinRate ?? legacyMin,
+
+                        NonVisitingAdminSetMaxHourlyRate =
+                            dto.NonVisitingMaxRate ?? legacyMax,
 
                         StandardDurationWeeks = dto.StandardDurationWeeks,
 
@@ -828,6 +844,11 @@ namespace HouseofTutorAPI.Controllers
                     minRate = course.AdminSetMinHourlyRate,
 
                     maxRate = course.AdminSetMaxHourlyRate,
+
+                    visitingMinRate = course.VisitingAdminSetMinHourlyRate,
+                    visitingMaxRate = course.VisitingAdminSetMaxHourlyRate,
+                    nonVisitingMinRate = course.NonVisitingAdminSetMinHourlyRate,
+                    nonVisitingMaxRate = course.NonVisitingAdminSetMaxHourlyRate,
 
                     standardDurationWeeks =
                         course.StandardDurationWeeks,
@@ -937,36 +958,70 @@ namespace HouseofTutorAPI.Controllers
                 // 4. VALIDATE RATES
                 // =========================================
 
-                if (dto.MinRate.HasValue != dto.MaxRate.HasValue)
+                // Pair completeness / >0 / min<=max for every supplied pair.
+                var feeError = FeeRangeHelper.ValidateFeeRanges(
+                    dto.MinRate, dto.MaxRate,
+                    dto.VisitingMinRate, dto.VisitingMaxRate,
+                    dto.NonVisitingMinRate, dto.NonVisitingMaxRate);
+
+                if (feeError != null)
                 {
-                    return BadRequest(new
-                    {
-                        message = "Both minimum and maximum rates must be provided together."
-                    });
+                    return BadRequest(new { message = feeError });
                 }
 
-                if (dto.MinRate.HasValue && dto.MaxRate.HasValue)
+                bool anyRateSupplied =
+                    dto.MinRate.HasValue || dto.MaxRate.HasValue ||
+                    dto.VisitingMinRate.HasValue || dto.VisitingMaxRate.HasValue ||
+                    dto.NonVisitingMinRate.HasValue || dto.NonVisitingMaxRate.HasValue;
+
+                if (anyRateSupplied)
                 {
-                    if (dto.MinRate.Value < 0 ||
-                        dto.MaxRate.Value < 0)
+                    // Validate the MERGED result (supplied value wins, else
+                    // existing type pair, else legacy pair) so an admin who
+                    // edits only the Visiting pair is still checked against
+                    // the stored Non-Visiting pair, and vice versa.
+                    decimal? mergedVisitingMin =
+                        dto.VisitingMinRate ?? course.VisitingAdminSetMinHourlyRate ?? course.AdminSetMinHourlyRate;
+                    decimal? mergedVisitingMax =
+                        dto.VisitingMaxRate ?? course.VisitingAdminSetMaxHourlyRate ?? course.AdminSetMaxHourlyRate;
+                    decimal? mergedNonVisitingMin =
+                        dto.NonVisitingMinRate ?? course.NonVisitingAdminSetMinHourlyRate ?? course.AdminSetMinHourlyRate;
+                    decimal? mergedNonVisitingMax =
+                        dto.NonVisitingMaxRate ?? course.NonVisitingAdminSetMaxHourlyRate ?? course.AdminSetMaxHourlyRate;
+
+                    var mergedError = FeeRangeHelper.ValidateFeeRanges(
+                        null, null,
+                        mergedVisitingMin, mergedVisitingMax,
+                        mergedNonVisitingMin, mergedNonVisitingMax);
+
+                    if (mergedError != null)
                     {
-                        return BadRequest(new
-                        {
-                            message = "Rates cannot be negative."
-                        });
+                        return BadRequest(new { message = mergedError });
                     }
 
-                    if (dto.MinRate.Value > dto.MaxRate.Value)
+                    if (dto.MinRate.HasValue && dto.MaxRate.HasValue)
                     {
-                        return BadRequest(new
-                        {
-                            message = "Minimum rate cannot be greater than maximum rate."
-                        });
+                        course.AdminSetMinHourlyRate = dto.MinRate.Value;
+                        course.AdminSetMaxHourlyRate = dto.MaxRate.Value;
                     }
 
-                    course.AdminSetMinHourlyRate = dto.MinRate.Value;
+                    if (dto.VisitingMinRate.HasValue && dto.VisitingMaxRate.HasValue)
+                    {
+                        course.VisitingAdminSetMinHourlyRate = dto.VisitingMinRate.Value;
+                        course.VisitingAdminSetMaxHourlyRate = dto.VisitingMaxRate.Value;
+                    }
 
-                    course.AdminSetMaxHourlyRate = dto.MaxRate.Value;
+                    if (dto.NonVisitingMinRate.HasValue && dto.NonVisitingMaxRate.HasValue)
+                    {
+                        course.NonVisitingAdminSetMinHourlyRate = dto.NonVisitingMinRate.Value;
+                        course.NonVisitingAdminSetMaxHourlyRate = dto.NonVisitingMaxRate.Value;
+
+                        // Legacy columns mirror the Non-Visiting (base) range
+                        // so endpoints/app versions still reading
+                        // admin_set_min/max_hourly_rate keep working.
+                        course.AdminSetMinHourlyRate = dto.NonVisitingMinRate.Value;
+                        course.AdminSetMaxHourlyRate = dto.NonVisitingMaxRate.Value;
+                    }
                 }
 
                 // =========================================
@@ -1108,6 +1163,11 @@ namespace HouseofTutorAPI.Controllers
 
                     maxRate = course.AdminSetMaxHourlyRate,
 
+                    visitingMinRate = course.VisitingAdminSetMinHourlyRate,
+                    visitingMaxRate = course.VisitingAdminSetMaxHourlyRate,
+                    nonVisitingMinRate = course.NonVisitingAdminSetMinHourlyRate,
+                    nonVisitingMaxRate = course.NonVisitingAdminSetMaxHourlyRate,
+
                     standardDurationWeeks =
                         course.StandardDurationWeeks,
 
@@ -1145,7 +1205,7 @@ namespace HouseofTutorAPI.Controllers
                 });
             }
         }
-        
+
         [HttpDelete("delete-subject/{courseId}")]
         public async Task<IActionResult> DeleteSubject(int courseId)
         {
