@@ -1,4 +1,6 @@
 ﻿using HouseofTutorAPI.Models;
+using HouseofTutorAPI.Services
+    ;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -2801,8 +2803,17 @@ public class AddSubjectDTO
 {
     public string CourseTitle { get; set; }
 
+    // Legacy pair — kept for backward compatibility (old app versions).
+    // New Flutter app sends legacy = Non-Visiting pair.
     public decimal? MinRate { get; set; }
     public decimal? MaxRate { get; set; }
+
+    // Visiting / Non-Visiting pairs (extension). JSON: visitingMinRate,
+    // visitingMaxRate, nonVisitingMinRate, nonVisitingMaxRate.
+    public decimal? VisitingMinRate { get; set; }
+    public decimal? VisitingMaxRate { get; set; }
+    public decimal? NonVisitingMinRate { get; set; }
+    public decimal? NonVisitingMaxRate { get; set; }
 
     public string Institute { get; set; }
     public string CourseCode { get; set; }
@@ -2822,8 +2833,15 @@ public class UpdateSubjectDTO
 {
     public string CourseTitle { get; set; }
 
+    // Legacy pair — kept for backward compatibility (old app versions).
     public decimal? MinRate { get; set; }
     public decimal? MaxRate { get; set; }
+
+    // Visiting / Non-Visiting pairs (extension); null pair = unchanged.
+    public decimal? VisitingMinRate { get; set; }
+    public decimal? VisitingMaxRate { get; set; }
+    public decimal? NonVisitingMinRate { get; set; }
+    public decimal? NonVisitingMaxRate { get; set; }
 
     public int StandardDurationWeeks { get; set; }
     public int StandardClassesPerWeek { get; set; }
@@ -2839,6 +2857,7 @@ public class UpdateSubjectDTO
     public string? Program { get; set; }
     public string? Description { get; set; }
 }
+
 public class UpdateStudentStatusDTO
 {
     public string Status { get; set; }
