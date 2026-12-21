@@ -70,7 +70,7 @@ builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MinResponseDataRate = null;
 });
 
-builder.WebHost.UseUrls("http://0.0.0.0:5058");
+builder.WebHost.UseUrls("http://0.0.0.0:5000");
 // CONTROLLERS
 builder.Services.AddControllers();
 builder.Services.AddSignalR();
@@ -90,7 +90,7 @@ builder.Services.AddDbContext<HouseofTutorContext>(options =>
 // CORS
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("AllowFlutter", policy =>
+    options.AddPolicy("AllowReactNative", policy =>
     {
         policy
             .AllowAnyOrigin()
@@ -125,7 +125,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseRouting();
 
-app.UseCors("AllowFlutter");
+app.UseCors("AllowReactNative");
 
 app.UseAuthentication();
 app.UseMiddleware<AccountStatusMiddleware>();
