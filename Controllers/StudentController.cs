@@ -2445,7 +2445,7 @@ namespace HouseofTutorAPI.Controllers
                         where
                             tc.CourseId == courseId &&
                             t.TeachingMode == "Non-Visiting" &&
-                            t.Status == "Approved"
+                            (t.Status == "Approved" || t.Status == "Active")
 
                         select new
                         {
@@ -8362,7 +8362,7 @@ namespace HouseofTutorAPI.Controllers
             var tutors = await db.Tutors
                 .Where(t =>
                     t.TeachingMode == "Non-Visiting" &&
-                    t.Status == "Approved" &&
+                    (t.Status == "Approved"||t.Status=="Active") &&
 
                     // The logged-in student must have an accepted request
                     // for at least one course with this tutor.
@@ -8417,7 +8417,7 @@ namespace HouseofTutorAPI.Controllers
             bool validTutor = await db.Tutors.AnyAsync(t =>
                 t.TutorId == tutorId &&
                 t.TeachingMode == "Non-Visiting" &&
-                t.Status == "Approved");
+                (t.Status == "Approved"||t.Status=="Active"));
 
             if (!validTutor)
             {
@@ -8484,7 +8484,7 @@ namespace HouseofTutorAPI.Controllers
             var tutor = await db.Tutors.FirstOrDefaultAsync(t =>
                 t.TutorId == model.TutorId &&
                 t.TeachingMode == "Non-Visiting" &&
-                t.Status == "Approved");
+                (t.Status == "Approved"||t.Status=="Active"));
 
             if (tutor == null)
             {
