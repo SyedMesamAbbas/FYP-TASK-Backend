@@ -1301,10 +1301,22 @@ namespace HouseofTutorAPI.Controllers
                     .Distinct()
                     .ToList();
 
-                var courses = await db.Courses
+                var courseEntities = await db.Courses
                     .Where(c => !blockedCourseIds.Contains(c.CourseId))
                     .OrderBy(c => c.CourseTitle)
-                    .Select(c => new
+                    .ToListAsync();
+
+                // Resolve the fee range for THIS tutor's type in memory
+                // (Visiting pair / Non-Visiting pair, legacy fallback).
+                // min_hourly_rate/max_hourly_rate now hold the APPLICABLE
+                // range, so existing TutorAddSubject code keeps working.
+                var courses = courseEntities.Select(c =>
+                {
+                    var applicable = FeeRangeHelper.ResolveApplicableRange(c, tutor.TeachingMode);
+                    var visiting = FeeRangeHelper.EffectiveVisitingRange(c);
+                    var nonVisiting = FeeRangeHelper.EffectiveNonVisitingRange(c);
+
+                    return new
                     {
                         course_id = c.CourseId,
                         course_name = c.CourseTitle,
@@ -1313,17 +1325,34 @@ namespace HouseofTutorAPI.Controllers
                         is_programming = c.IsProgramming,
                         has_lab_component = c.HasLabComponent,
 
-                        // Admin-defined rate limits
-                        min_hourly_rate = c.AdminSetMinHourlyRate,
-                        max_hourly_rate = c.AdminSetMaxHourlyRate
-                    })
-                    .ToListAsync();
+                        // Applicable range for this tutor's TeachingMode
+                        min_hourly_rate = applicable?.Min,
+                        max_hourly_rate = applicable?.Max,
+                        admin_min_hourly_rate = applicable?.Min,
+                        admin_max_hourly_rate = applicable?.Max,
+                        applicable_min_hourly_rate = applicable?.Min,
+                        applicable_max_hourly_rate = applicable?.Max,
+
+                        // Both admin ranges (effective, legacy fallback applied)
+                        visiting_min_hourly_rate = visiting?.Min,
+                        visiting_max_hourly_rate = visiting?.Max,
+                        visiting_admin_set_min_hourly_rate = visiting?.Min,
+                        visiting_admin_set_max_hourly_rate = visiting?.Max,
+                        non_visiting_min_hourly_rate = nonVisiting?.Min,
+                        non_visiting_max_hourly_rate = nonVisiting?.Max,
+                        non_visiting_admin_set_min_hourly_rate = nonVisiting?.Min,
+                        non_visiting_admin_set_max_hourly_rate = nonVisiting?.Max,
+
+                        teaching_mode = tutor.TeachingMode
+                    };
+                }).ToList();
 
                 return Ok(new
                 {
                     success = true,
                     message = "Available courses fetched successfully.",
                     total_courses = courses.Count,
+                    teaching_mode = tutor.TeachingMode,
                     courses
                 });
             }
@@ -1386,19 +1415,7 @@ namespace HouseofTutorAPI.Controllers
                 }
 
                 var course = await db.Courses
-                    .Where(c => c.CourseId == courseId)
-                    .Select(c => new
-                    {
-                        course_id = c.CourseId,
-                        course_title = c.CourseTitle,
-
-                        min_hourly_rate = c.AdminSetMinHourlyRate,
-                        max_hourly_rate = c.AdminSetMaxHourlyRate,
-
-                        is_programming = c.IsProgramming,
-                        has_lab_component = c.HasLabComponent
-                    })
-                    .FirstOrDefaultAsync();
+                    .FirstOrDefaultAsync(c => c.CourseId == courseId);
 
                 if (course == null)
                 {
@@ -1408,19 +1425,48 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
+                // If the caller is a tutor, return the range for THEIR
+                // TeachingMode; otherwise keep the legacy behaviour.
+                string? teachingMode = null;
+
+                var rateUserIdClaim = User.FindFirst(ClaimTypes.NameIdentifier);
+
+                if (rateUserIdClaim != null &&
+                    int.TryParse(rateUserIdClaim.Value, out int rateUserId))
+                {
+                    teachingMode = await db.Tutors
+                        .Where(x => x.UserId == rateUserId)
+                        .Select(x => x.TeachingMode)
+                        .FirstOrDefaultAsync();
+                }
+
+                var applicableRange = FeeRangeHelper.ResolveApplicableRange(course, teachingMode);
+                var visitingRange = FeeRangeHelper.EffectiveVisitingRange(course);
+                var nonVisitingRange = FeeRangeHelper.EffectiveNonVisitingRange(course);
+
                 return Ok(new
                 {
                     success = true,
                     message = "Course details fetched successfully.",
 
-                    course_id = course.course_id,
-                    course_title = course.course_title,
+                    course_id = course.CourseId,
+                    course_title = course.CourseTitle,
 
-                    min_hourly_rate = course.min_hourly_rate,
-                    max_hourly_rate = course.max_hourly_rate,
+                    // Applicable to the requesting tutor (legacy when unknown)
+                    min_hourly_rate = applicableRange?.Min,
+                    max_hourly_rate = applicableRange?.Max,
+                    applicable_min_hourly_rate = applicableRange?.Min,
+                    applicable_max_hourly_rate = applicableRange?.Max,
 
-                    is_programming = course.is_programming,
-                    has_lab_component = course.has_lab_component
+                    visiting_min_hourly_rate = visitingRange?.Min,
+                    visiting_max_hourly_rate = visitingRange?.Max,
+                    non_visiting_min_hourly_rate = nonVisitingRange?.Min,
+                    non_visiting_max_hourly_rate = nonVisitingRange?.Max,
+
+                    teaching_mode = teachingMode,
+
+                    is_programming = course.IsProgramming,
+                    has_lab_component = course.HasLabComponent
                 });
             }
             catch (Exception ex)
@@ -2185,7 +2231,6 @@ namespace HouseofTutorAPI.Controllers
             }
         }
 
-
         [Authorize]
         [HttpGet("my-courses")]
         public async Task<IActionResult> GetTutorCourses()
@@ -2225,6 +2270,11 @@ namespace HouseofTutorAPI.Controllers
                 // =========================================
                 // 3. GET TUTOR COURSES
                 // =========================================
+
+                // Captured local: EF translates this into a parameter, so
+                // the projection below can pick the Visiting /
+                // Non-Visiting range for THIS tutor (legacy fallback).
+                string? teachingMode = tutor.TeachingMode;
 
                 var courses = await (
                     from tc in db.TutorCourses
@@ -2273,11 +2323,36 @@ namespace HouseofTutorAPI.Controllers
                             ? rate.HourlyRate
                             : 0,
 
+                        // Applicable admin range for this tutor's type
+                        // (type pair, else legacy pair).
                         admin_min_hourly_rate =
-                            c.AdminSetMinHourlyRate,
+                            teachingMode == "Visiting" && c.VisitingAdminSetMinHourlyRate.HasValue
+                                ? c.VisitingAdminSetMinHourlyRate
+                                : teachingMode == "Non-Visiting" && c.NonVisitingAdminSetMinHourlyRate.HasValue
+                                    ? c.NonVisitingAdminSetMinHourlyRate
+                                    : c.AdminSetMinHourlyRate,
 
                         admin_max_hourly_rate =
-                            c.AdminSetMaxHourlyRate,
+                            teachingMode == "Visiting" && c.VisitingAdminSetMaxHourlyRate.HasValue
+                                ? c.VisitingAdminSetMaxHourlyRate
+                                : teachingMode == "Non-Visiting" && c.NonVisitingAdminSetMaxHourlyRate.HasValue
+                                    ? c.NonVisitingAdminSetMaxHourlyRate
+                                    : c.AdminSetMaxHourlyRate,
+
+                        // Both ranges (effective values, legacy fallback)
+                        visiting_admin_min_hourly_rate =
+                            c.VisitingAdminSetMinHourlyRate ?? c.AdminSetMinHourlyRate,
+
+                        visiting_admin_max_hourly_rate =
+                            c.VisitingAdminSetMaxHourlyRate ?? c.AdminSetMaxHourlyRate,
+
+                        non_visiting_admin_min_hourly_rate =
+                            c.NonVisitingAdminSetMinHourlyRate ?? c.AdminSetMinHourlyRate,
+
+                        non_visiting_admin_max_hourly_rate =
+                            c.NonVisitingAdminSetMaxHourlyRate ?? c.AdminSetMaxHourlyRate,
+
+                        teaching_mode = teachingMode,
 
                         // =================================
                         // PREVIOUS TEACHER
@@ -2401,6 +2476,8 @@ namespace HouseofTutorAPI.Controllers
                     success = true,
 
                     message = "Tutor courses retrieved successfully.",
+
+                    teaching_mode = tutor.TeachingMode,
 
                     total_courses = courses.Count,
 
@@ -4163,6 +4240,9 @@ namespace HouseofTutorAPI.Controllers
                 // STEP 8: Save changes
                 await db.SaveChangesAsync();
 
+                // Deduplicated, so re-completing a class never notifies twice.
+                await _notificationService.TryNotifyEarningAddedAsync(request.RequestId);
+
                 // STEP 9: Return response
                 return Ok(new
                 {
@@ -4983,7 +5063,8 @@ namespace HouseofTutorAPI.Controllers
                         db.Feedbacks.Any(f =>
                             f.StudentId == r.StudentId &&
                             f.TutorId == tutor.TutorId &&
-                            f.CourseId == r.CourseId)
+                            f.CourseId == r.CourseId &&
+                            f.FeedbackBy == "Tutor")
                 })
                 .Distinct()
                 .ToListAsync();
@@ -5047,7 +5128,8 @@ namespace HouseofTutorAPI.Controllers
             bool exists = await db.Feedbacks.AnyAsync(f =>
                 f.StudentId == request.StudentId &&
                 f.CourseId == request.CourseId &&
-                f.TutorId == tutor.TutorId);
+                f.TutorId == tutor.TutorId &&
+                f.FeedbackBy == "Tutor");
 
             if (exists)
             {
@@ -6534,7 +6616,8 @@ namespace HouseofTutorAPI.Controllers
 
     public class AddTutorCoursesDto
     {
-        public List<TutorCourseItemDto> Courses { get; set; } = new List<TutorCourseItemDto>();
+        public List<TutorCourseItemDto> Courses { get; set; }
+            = new List<TutorCourseItemDto>();
     }
 
     public class TutorCourseItemDto
@@ -6723,23 +6806,12 @@ namespace HouseofTutorAPI.Controllers
         public double? Longitude { get; set; }
     }
 
-
     public class UploadTranscriptRequest
     {
         public IFormFile File { get; set; }
     }
 
 }
-
-
-
-
-
-
-
-
-
-
 
 
 

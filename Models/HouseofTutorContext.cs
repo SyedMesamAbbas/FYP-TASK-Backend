@@ -111,6 +111,7 @@ public partial class HouseofTutorContext : DbContext
 
     public virtual DbSet<MakeupClassStudent> MakeupClassStudents { get; set; } = null!;
 
+    public virtual DbSet<PaymentAdminAudit> PaymentAdminAudits { get; set; }
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) { }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)

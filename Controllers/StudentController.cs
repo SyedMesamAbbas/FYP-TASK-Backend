@@ -6916,6 +6916,9 @@ namespace HouseofTutorAPI.Controllers
                 // 4. VALIDATE AMOUNT (> 0)
                 // =====================================================
 
+                if (decimal.Round(amount, 2) != amount)
+                    return BadRequest("Amount can have at most two decimal places.");
+
                 if (amount <= 0)
                 {
                     return BadRequest("Invalid Amount.");
@@ -7080,13 +7083,24 @@ namespace HouseofTutorAPI.Controllers
                 // 10. SAVE INSIDE A TRANSACTION
                 // =====================================================
 
+                // Re-check inside a serializable transaction so two simultaneous
+                // submissions cannot both insert a pending payment.
                 await using (var transaction =
-                    await db.Database.BeginTransactionAsync())
+                    await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable))
                 {
+                    if (await db.Payments.AnyAsync(x =>
+                            x.FeeId == feeId &&
+                            x.PaymentStatus == "Pending" &&
+                            x.TutorStatus == "Pending"))
+                    {
+                        return Conflict(new
+                        {
+                            message = "A payment for this course is already awaiting tutor verification."
+                        });
+                    }
+
                     db.Payments.Add(payment);
-
                     await db.SaveChangesAsync();
-
                     await transaction.CommitAsync();
                 }
 
@@ -8362,7 +8376,7 @@ namespace HouseofTutorAPI.Controllers
             var tutors = await db.Tutors
                 .Where(t =>
                     t.TeachingMode == "Non-Visiting" &&
-                    (t.Status == "Approved"||t.Status=="Active") &&
+                    (t.Status == "Approved" || t.Status == "Active") &&
 
                     // The logged-in student must have an accepted request
                     // for at least one course with this tutor.
@@ -8417,7 +8431,7 @@ namespace HouseofTutorAPI.Controllers
             bool validTutor = await db.Tutors.AnyAsync(t =>
                 t.TutorId == tutorId &&
                 t.TeachingMode == "Non-Visiting" &&
-                (t.Status == "Approved"||t.Status=="Active"));
+                (t.Status == "Approved" || t.Status == "Active"));
 
             if (!validTutor)
             {
@@ -8484,7 +8498,7 @@ namespace HouseofTutorAPI.Controllers
             var tutor = await db.Tutors.FirstOrDefaultAsync(t =>
                 t.TutorId == model.TutorId &&
                 t.TeachingMode == "Non-Visiting" &&
-                (t.Status == "Approved"||t.Status=="Active"));
+                (t.Status == "Approved" || t.Status == "Active"));
 
             if (tutor == null)
             {

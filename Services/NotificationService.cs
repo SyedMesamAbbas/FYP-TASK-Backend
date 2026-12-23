@@ -20,7 +20,8 @@ public sealed class NotificationService
     public Task TryNotifyRequestDecisionAsync(int requestId, bool accepted, CancellationToken ct = default) => Safe(() => NotifyRequestDecisionAsync(requestId, accepted, ct));
     public Task TryNotifyClassRescheduledAsync(int requestId, CancellationToken ct = default) => Safe(() => NotifyClassRescheduledAsync(requestId, ct));
     public Task TryNotifyPaymentRecordedAsync(int paymentId, CancellationToken ct = default) => Safe(() => NotifyPaymentRecordedAsync(paymentId, ct));
-    public Task TryNotifyPaymentConfirmedAsync(int paymentId, CancellationToken ct = default) => Safe(() => NotifyPaymentConfirmedAsync(paymentId, ct));
+    public Task TryNotifyPaymentConfirmedAsync(int paymentId, CancellationToken ct = default, string confirmedBy = "the tutor") => Safe(() => NotifyPaymentConfirmedAsync(paymentId, ct, confirmedBy));
+    public Task TryNotifyEarningAddedAsync(int requestId, CancellationToken ct = default) => Safe(() => NotifyEarningAddedAsync(requestId, ct));
     public Task TryNotifyPaymentRejectedAsync(int paymentId, string? rejectionReason, CancellationToken ct = default) => Safe(() => NotifyPaymentRejectedAsync(paymentId, rejectionReason, ct));
 
     private async Task Safe(Func<Task> write)
@@ -138,7 +139,7 @@ public sealed class NotificationService
                 actionId: p.ParentUserId == payerUser ? p.StudentId : paymentId, ct: ct);
     }
 
-    public async Task NotifyPaymentConfirmedAsync(int paymentId, CancellationToken ct = default)
+    public async Task NotifyPaymentConfirmedAsync(int paymentId, CancellationToken ct = default, string confirmedBy = "the tutor")
     {
         var p = await GetPaymentRecipientsAsync(paymentId, ct);
         if (p == null) return;
@@ -148,7 +149,7 @@ public sealed class NotificationService
             var route = userId == p.TutorUserId ? "PaymentScreen" : userId == p.ParentUserId ? "ParentChildFee" : "StudentFee";
             var actionId = route == "ParentChildFee" ? p.StudentId : paymentId;
             await CreateAsync(userId, "PaymentConfirmed", "Payment confirmed",
-                $"A payment of {p.Amount:C} has been confirmed by the tutor.", $"payment:confirmed:{paymentId}:{userId}",
+                $"A payment of {p.Amount:C} has been confirmed by {confirmedBy}.", $"payment:confirmed:{paymentId}:{userId}",
                 paymentId: paymentId, actionRoute: route, actionId: actionId, ct: ct);
         }
     }
@@ -169,6 +170,30 @@ public sealed class NotificationService
                 actionRoute: isParent ? "ParentChildFee" : "StudentFee",
                 actionId: isParent ? p.StudentId : paymentId, ct: ct);
         }
+        if (p.TutorUserId is int tutorUser)
+            await CreateAsync(tutorUser, "PaymentRejected", "Payment failed",
+                $"A payment of {p.Amount:C} was marked as not received. Reason: {reason}",
+                $"payment:failed:{paymentId}:{tutorUser}",
+                paymentId: paymentId, actionRoute: "PaymentScreen", actionId: paymentId, ct: ct);
+    }
+
+    /// <summary>A completed class adds money to the tutor's pending balance.</summary>
+    public async Task NotifyEarningAddedAsync(int requestId, CancellationToken ct = default)
+    {
+        var data = await _db.Requests.AsNoTracking().Where(r => r.RequestId == requestId && r.Status == "Complete")
+            .Select(r => new { r.TutorId, r.CourseId, r.Time, TutorUserId = r.Tutor!.UserId, Course = r.Course!.CourseTitle })
+            .FirstOrDefaultAsync(ct);
+        if (data?.TutorUserId is not int userId) return;
+        var rate = await _db.TutorCourseRates.AsNoTracking()
+            .Where(r => r.TutorId == data.TutorId && r.CourseId == data.CourseId)
+            .Select(r => (decimal?)r.HourlyRate).FirstOrDefaultAsync(ct);
+        var amount = EarningsCalculator.Money(EarningsCalculator.DurationMinutes(data.Time) / 60m * (rate ?? 0));
+        if (amount <= 0) return;
+        // The notification type CHECK constraint is reused to avoid a schema change.
+        await CreateAsync(userId, "PaymentRecorded", "Added to pending balance",
+            $"Rs {amount:N0} for a completed {data.Course ?? "course"} class was added to your pending balance.",
+            $"earning:class:{requestId}:{userId}", classId: requestId,
+            actionRoute: "TutorEarnings", actionId: requestId, ct: ct);
     }
 
     private async Task<PaymentRecipients?> GetPaymentRecipientsAsync(int paymentId, CancellationToken ct)
