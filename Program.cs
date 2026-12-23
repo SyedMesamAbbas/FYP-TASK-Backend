@@ -109,6 +109,11 @@ builder.Services.AddHttpClient<ITravelTimeService, TravelTimeService>(client =>
 builder.Services.AddScoped<CourseLeaveService>();
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddScoped<PerformanceReportService>();
+builder.Services.AddScoped<EarningsService>();
+builder.Services.AddScoped<AcademicReportBuilder>();
+builder.Services.AddScoped<AcademicNotifications>();
+builder.Services.AddSingleton<SubmissionStorage>();
+builder.Services.AddHostedService<AcademicReminderService>();
 builder.Services.AddHostedService<UpcomingClassNotificationService>();
 builder.Services.AddHostedService<TutorRequestQueueService>();
 builder.Services.AddHostedService<ClassReminderService>();
