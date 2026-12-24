@@ -8639,7 +8639,7 @@ namespace HouseofTutorAPI.Controllers
             bool validTutor = await db.Tutors.AnyAsync(t =>
                 t.TutorId == group.TutorId &&
                 t.TeachingMode == "Non-Visiting" &&
-                t.Status == "Approved");
+                (t.Status == "Approved"||t.Status=="Active"));
 
             if (!validTutor)
                 return BadRequest(new
@@ -8673,13 +8673,18 @@ namespace HouseofTutorAPI.Controllers
                 .Where(s =>
                     s.StudentId != currentStudent.StudentId &&
 
-                    // Student must have an accepted class request
-                    // for this exact tutor and course.
-                    db.Requests.Any(r =>
-                        r.StudentId == s.StudentId &&
-                        r.TutorId == group.TutorId &&
-                        r.CourseId == group.CourseId &&
-                        r.Status == "Accepted") &&
+                    //// Student must have an accepted class request
+                    //// for this exact tutor and course.
+                    //db.Requests.Any(r =>
+                    //    r.StudentId == s.StudentId &&
+                    //    r.TutorId == group.TutorId &&
+                    //    r.CourseId == group.CourseId &&
+                    //    r.Status == "Accepted") &&
+
+                    db.StudentCourses.Any(course=>
+                    course.StudentId==s.StudentId &&
+                    course.CourseId==group.CourseId
+                    ) &&
 
                     // Exclude active group members.
                     !db.StudyGroupMembers.Any(m =>
@@ -8770,7 +8775,7 @@ namespace HouseofTutorAPI.Controllers
             bool validTutor = await db.Tutors.AnyAsync(t =>
                 t.TutorId == group.TutorId &&
                 t.TeachingMode == "Non-Visiting" &&
-                t.Status == "Approved");
+                (t.Status == "Approved" || t.Status == "Active"));
 
             if (!validTutor)
                 return BadRequest(new
@@ -8785,16 +8790,21 @@ namespace HouseofTutorAPI.Controllers
                 return NotFound(new { message = "Selected student not found." });
 
             // Verify accepted class request for the same tutor and course.
-            bool eligible = await db.Requests.AnyAsync(r =>
-                r.StudentId == selectedStudent.StudentId &&
-                r.TutorId == group.TutorId &&
-                r.CourseId == group.CourseId &&
-                r.Status == "Accepted");
+            bool eligible = await db.StudentCourses.AnyAsync(course =>
+                    course.StudentId == selectedStudent.StudentId &&
+                    course.CourseId == group.CourseId
+                    );
+
+                //db.Requests.AnyAsync(r =>
+                //r.StudentId == selectedStudent.StudentId &&
+                //r.TutorId == group.TutorId &&
+                //r.CourseId == group.CourseId &&
+                //r.Status == "Accepted");
 
             if (!eligible)
                 return BadRequest(new
                 {
-                    message = "This student is not studying this course with the selected tutor."
+                    message = "This student is not studying this course."
                 });
 
             // Check whether student is already an active member.
@@ -9133,7 +9143,7 @@ namespace HouseofTutorAPI.Controllers
                 bool validTutor = await db.Tutors.AnyAsync(t =>
                     t.TutorId == group.TutorId &&
                     t.TeachingMode == "Non-Visiting" &&
-                    t.Status == "Approved");
+                    (t.Status == "Approved"||t.Status=="Active"));
 
                 if (!validTutor)
                 {
@@ -9147,11 +9157,15 @@ namespace HouseofTutorAPI.Controllers
 
                 // Verify that the invited student still has an accepted
                 // class request for this exact tutor and course.
-                bool eligible = await db.Requests.AnyAsync(r =>
-                    r.StudentId == student.StudentId &&
-                    r.TutorId == group.TutorId &&
-                    r.CourseId == group.CourseId &&
-                    r.Status == "Accepted");
+                bool eligible = await db.StudentCourses.AnyAsync(course =>
+                    course.StudentId == student.StudentId &&
+                    course.CourseId == group.CourseId
+                    );
+                //await db.Requests.AnyAsync(r =>
+                //r.StudentId == student.StudentId &&
+                //r.TutorId == group.TutorId &&
+                //r.CourseId == group.CourseId &&
+                //r.Status == "Accepted");
 
                 if (!eligible)
                 {
