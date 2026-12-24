@@ -8356,6 +8356,1007 @@ namespace HouseofTutorAPI.Controllers
             }
         }
 
+        //// GET: /api/Student/non-visiting-group-tutors
+        //// Dropdown 1: Tutors this student can create a group with.
+        //[HttpGet("non-visiting-group-tutors")]
+        //public async Task<IActionResult> GetNonVisitingGroupTutors()
+        //{
+        //    var userIdClaim = User.FindFirst(
+        //        System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        //    if (!int.TryParse(userIdClaim, out int userId))
+        //        return Unauthorized(new { message = "Invalid login." });
+
+        //    var student = await db.Students
+        //        .FirstOrDefaultAsync(s => s.UserId == userId);
+
+        //    if (student == null)
+        //        return NotFound(new { message = "Student not found." });
+
+        //    var tutors = await db.Tutors
+        //        .Where(t =>
+        //            t.TeachingMode == "Non-Visiting" &&
+        //            (t.Status == "Approved" || t.Status == "Active") &&
+
+        //            // The logged-in student must have an accepted request
+        //            // for at least one course with this tutor.
+        //            db.Requests.Any(r =>
+        //                r.StudentId == student.StudentId &&
+        //                r.TutorId == t.TutorId &&
+        //                r.Status == "Accepted") &&
+
+        //            // Tutor must have at least one course assigned.
+        //            db.TutorCourses.Any(tc =>
+        //                tc.TutorId == t.TutorId))
+        //        .Select(t => new
+        //        {
+        //            tutorId = t.TutorId,
+        //            tutorName = db.Users
+        //                .Where(u => u.UserId == t.UserId)
+        //                .Select(u => u.FullName)
+        //                .FirstOrDefault()
+        //        })
+        //        .OrderBy(t => t.tutorName)
+        //        .ToListAsync();
+
+        //    return Ok(new
+        //    {
+        //        totalTutors = tutors.Count,
+        //        tutors
+        //    });
+        //}
+
+
+        //// GET: /api/Student/non-visiting-group-tutor-courses?tutorId=1
+        //// Dropdown 2: Courses this student studies with the selected tutor.
+        //[HttpGet("non-visiting-group-tutor-courses")]
+        //public async Task<IActionResult> GetNonVisitingGroupTutorCourses([FromQuery] int tutorId)
+        //{
+        //    var userIdClaim = User.FindFirst(
+        //        System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        //    if (!int.TryParse(userIdClaim, out int userId))
+        //        return Unauthorized(new { message = "Invalid login." });
+
+        //    if (tutorId <= 0)
+        //        return BadRequest(new { message = "Select a valid tutor." });
+
+        //    var student = await db.Students
+        //        .FirstOrDefaultAsync(s => s.UserId == userId);
+
+        //    if (student == null)
+        //        return NotFound(new { message = "Student not found." });
+
+        //    // Make sure the selected tutor is an approved Non-Visiting tutor.
+        //    bool validTutor = await db.Tutors.AnyAsync(t =>
+        //        t.TutorId == tutorId &&
+        //        t.TeachingMode == "Non-Visiting" &&
+        //        (t.Status == "Approved" || t.Status == "Active"));
+
+        //    if (!validTutor)
+        //    {
+        //        return BadRequest(new
+        //        {
+        //            message = "The selected tutor is not an approved Non-Visiting tutor."
+        //        });
+        //    }
+
+        //    // Return only courses that:
+        //    // 1. The tutor teaches.
+        //    // 2. The logged-in student has an accepted request for with this tutor.
+        //    var courses = await db.TutorCourses
+        //        .Where(tc =>
+        //            tc.TutorId == tutorId &&
+        //            db.Requests.Any(r =>
+        //                r.StudentId == student.StudentId &&
+        //                r.TutorId == tutorId &&
+        //                r.CourseId == tc.CourseId &&
+        //                r.Status == "Accepted"))
+        //        .Join(
+        //            db.Courses,
+        //            tc => tc.CourseId,
+        //            c => c.CourseId,
+        //            (tc, c) => new
+        //            {
+        //                courseId = c.CourseId,
+        //                courseTitle = c.CourseTitle
+        //            })
+        //        .Distinct()
+        //        .OrderBy(c => c.courseTitle)
+        //        .ToListAsync();
+
+        //    return Ok(new
+        //    {
+        //        tutorId,
+        //        totalCourses = courses.Count,
+        //        courses
+        //    });
+        //}
+
+        //[HttpPost("create-study-group")]
+        //public async Task<IActionResult> CreateStudyGroup([FromBody] CreateStudyGroupDTO model)
+        //{
+        //    var userIdClaim = User.FindFirst(
+        //        System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        //    if (!int.TryParse(userIdClaim, out int userId))
+        //        return Unauthorized(new { message = "Invalid login." });
+
+        //    if (model == null || string.IsNullOrWhiteSpace(model.GroupName))
+        //        return BadRequest(new { message = "Group name is required." });
+
+        //    if (model.TutorId <= 0 || model.CourseId <= 0)
+        //        return BadRequest(new { message = "Select a valid tutor and course." });
+
+        //    var student = await db.Students
+        //        .FirstOrDefaultAsync(s => s.UserId == userId);
+
+        //    if (student == null)
+        //        return NotFound(new { message = "Student not found." });
+
+        //    // The tutor must be an approved Non-Visiting tutor.
+        //    var tutor = await db.Tutors.FirstOrDefaultAsync(t =>
+        //        t.TutorId == model.TutorId &&
+        //        t.TeachingMode == "Non-Visiting" &&
+        //        (t.Status == "Approved" || t.Status == "Active"));
+
+        //    if (tutor == null)
+        //    {
+        //        return BadRequest(new
+        //        {
+        //            message = "Select an approved Non-Visiting tutor."
+        //        });
+        //    }
+
+        //    // The selected tutor must teach this course.
+        //    bool tutorTeachesCourse = await db.TutorCourses.AnyAsync(tc =>
+        //        tc.TutorId == model.TutorId &&
+        //        tc.CourseId == model.CourseId);
+
+        //    if (!tutorTeachesCourse)
+        //    {
+        //        return BadRequest(new
+        //        {
+        //            message = "The selected tutor does not teach this course."
+        //        });
+        //    }
+
+        //    // The creator must be studying this course with this tutor.
+        //    bool creatorIsEligible = await db.Requests.AnyAsync(r =>
+        //        r.StudentId == student.StudentId &&
+        //        r.TutorId == model.TutorId &&
+        //        r.CourseId == model.CourseId &&
+        //        r.Status == "Accepted");
+
+        //    if (!creatorIsEligible)
+        //    {
+        //        return BadRequest(new
+        //        {
+        //            message = "You must have an accepted request for this course with the selected tutor."
+        //        });
+        //    }
+
+        //    // One group per creator, tutor and course.
+        //    bool alreadyCreated = await db.StudyGroups.AnyAsync(g =>
+        //        g.CreatedByStudentId == student.StudentId &&
+        //        g.TutorId == model.TutorId &&
+        //        g.CourseId == model.CourseId &&
+        //        g.Status != "Cancelled");
+
+        //    if (alreadyCreated)
+        //    {
+        //        return BadRequest(new
+        //        {
+        //            message = "You have already created a group for this tutor and course."
+        //        });
+        //    }
+
+        //    await using var transaction =
+        //        await db.Database.BeginTransactionAsync();
+
+        //    try
+        //    {
+        //        var group = new StudyGroup
+        //        {
+        //            GroupName = model.GroupName.Trim(),
+        //            CreatedByStudentId = student.StudentId,
+        //            TutorId = model.TutorId,
+        //            CourseId = model.CourseId,
+        //            MaxStudents = 10,
+        //            Status = "Open",
+        //            CreatedDate = DateTime.Now
+        //        };
+
+        //        db.StudyGroups.Add(group);
+        //        await db.SaveChangesAsync();
+
+        //        // Automatically add the creator as member number 1.
+        //        var member = new StudyGroupMember
+        //        {
+        //            StudyGroupId = group.StudyGroupId,
+        //            StudentId = student.StudentId,
+        //            JoinedDate = DateTime.Now,
+        //            Status = "Active"
+        //        };
+
+        //        db.StudyGroupMembers.Add(member);
+        //        await db.SaveChangesAsync();
+
+        //        await transaction.CommitAsync();
+
+        //        return Ok(new
+        //        {
+        //            message = "Non-Visiting tutor study group created successfully.",
+        //            studyGroupId = group.StudyGroupId,
+        //            groupName = group.GroupName,
+        //            tutorId = group.TutorId,
+        //            courseId = group.CourseId,
+        //            totalMembers = 1,
+        //            maxStudents = group.MaxStudents,
+        //            remainingSlots = group.MaxStudents - 1,
+        //            status = group.Status
+        //        });
+        //    }
+        //    catch
+        //    {
+        //        await transaction.RollbackAsync();
+        //        throw;
+        //    }
+        //}
+
+        //[HttpGet("eligible-group-students")]
+        //public async Task<IActionResult> GetEligibleGroupStudents([FromQuery] int tutorId, [FromQuery] int courseId, [FromQuery] int studyGroupId)
+        //{
+        //    var userIdClaim = User.FindFirst(
+        //        System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        //    if (!int.TryParse(userIdClaim, out int userId))
+        //        return Unauthorized(new { message = "Invalid login." });
+
+        //    if (tutorId <= 0 || courseId <= 0 || studyGroupId <= 0)
+        //        return BadRequest(new { message = "Valid IDs are required." });
+
+        //    var currentStudent = await db.Students
+        //        .FirstOrDefaultAsync(s => s.UserId == userId);
+
+        //    if (currentStudent == null)
+        //        return NotFound(new { message = "Student not found." });
+
+        //    var group = await db.StudyGroups.FirstOrDefaultAsync(g =>
+        //        g.StudyGroupId == studyGroupId &&
+        //        g.TutorId == tutorId &&
+        //        g.CourseId == courseId);
+
+        //    if (group == null)
+        //        return NotFound(new { message = "Study group not found." });
+
+        //    if (group.CreatedByStudentId != currentStudent.StudentId)
+        //        return StatusCode(403, new
+        //        {
+        //            message = "Only the group creator can view eligible students."
+        //        });
+
+        //    bool validTutor = await db.Tutors.AnyAsync(t =>
+        //        t.TutorId == group.TutorId &&
+        //        t.TeachingMode == "Non-Visiting" &&
+        //        (t.Status == "Approved"||t.Status=="Active"));
+
+        //    if (!validTutor)
+        //        return BadRequest(new
+        //        {
+        //            message = "This group does not have an approved Non-Visiting tutor."
+        //        });
+
+        //    int maxStudents = Math.Min(group.MaxStudents, 10);
+
+        //    int membersCount = await db.StudyGroupMembers.CountAsync(m =>
+        //        m.StudyGroupId == group.StudyGroupId &&
+        //        m.Status == "Active");
+
+        //    int remainingSlots = Math.Max(0, maxStudents - membersCount);
+
+        //    if (remainingSlots == 0 || group.Status != "Open")
+        //    {
+        //        return Ok(new
+        //        {
+        //            studyGroupId,
+        //            tutorId,
+        //            courseId,
+        //            totalMembers = membersCount,
+        //            maxStudents,
+        //            remainingSlots = 0,
+        //            students = new object[0]
+        //        });
+        //    }
+
+        //    var eligibleStudents = await db.Students
+        //        .Where(s =>
+        //            s.StudentId != currentStudent.StudentId &&
+
+        //            //// Student must have an accepted class request
+        //            //// for this exact tutor and course.
+        //            //db.Requests.Any(r =>
+        //            //    r.StudentId == s.StudentId &&
+        //            //    r.TutorId == group.TutorId &&
+        //            //    r.CourseId == group.CourseId &&
+        //            //    r.Status == "Accepted") &&
+
+        //            db.StudentCourses.Any(course=>
+        //            course.StudentId==s.StudentId &&
+        //            course.CourseId==group.CourseId
+        //            ) &&
+
+        //            // Exclude active group members.
+        //            !db.StudyGroupMembers.Any(m =>
+        //                m.StudyGroupId == group.StudyGroupId &&
+        //                m.StudentId == s.StudentId &&
+        //                m.Status == "Active") &&
+
+        //            // Exclude students who already have an invitation.
+        //            !db.StudyGroupInvitations.Any(i =>
+        //                i.StudyGroupId == group.StudyGroupId &&
+        //                i.InvitedStudentId == s.StudentId &&
+        //                (i.Status == "Pending" || i.Status == "Accepted"))
+        //        )
+        //        .Select(s => new
+        //        {
+        //            studentId = s.StudentId,
+        //            userId = s.UserId,
+        //            fullName = db.Users
+        //                .Where(u => u.UserId == s.UserId)
+        //                .Select(u => u.FullName)
+        //                .FirstOrDefault()
+        //        })
+        //        .OrderBy(s => s.fullName)
+        //        .ToListAsync();
+
+        //    return Ok(new
+        //    {
+        //        studyGroupId,
+        //        tutorId,
+        //        courseId,
+        //        totalMembers = membersCount,
+        //        maxStudents,
+        //        remainingSlots,
+        //        totalEligibleStudents = eligibleStudents.Count,
+        //        students = eligibleStudents
+        //    });
+        //}
+
+        //[HttpPost("add-study-group-member")]
+        //public async Task<IActionResult> AddStudyGroupMember([FromBody] AddStudyGroupMemberDTO model)
+        //{
+        //    var userIdClaim = User.FindFirst(
+        //        System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        //    if (!int.TryParse(userIdClaim, out int userId))
+        //        return Unauthorized(new { message = "Invalid login." });
+
+        //    if (model == null ||
+        //        model.StudyGroupId <= 0 ||
+        //        model.StudentId <= 0)
+        //    {
+        //        return BadRequest(new
+        //        {
+        //            message = "Valid study group and student IDs are required."
+        //        });
+        //    }
+
+        //    var currentStudent = await db.Students
+        //        .FirstOrDefaultAsync(s => s.UserId == userId);
+
+        //    if (currentStudent == null)
+        //        return NotFound(new { message = "Student not found." });
+
+        //    var group = await db.StudyGroups
+        //        .FirstOrDefaultAsync(g => g.StudyGroupId == model.StudyGroupId);
+
+        //    if (group == null)
+        //        return NotFound(new { message = "Study group not found." });
+
+        //    if (group.CreatedByStudentId != currentStudent.StudentId)
+        //        return StatusCode(403, new
+        //        {
+        //            message = "Only the group creator can invite students."
+        //        });
+
+        //    if (group.Status != "Open")
+        //        return BadRequest(new
+        //        {
+        //            message = "This group is not open for new invitations."
+        //        });
+
+        //    if (model.StudentId == currentStudent.StudentId)
+        //        return BadRequest(new
+        //        {
+        //            message = "You cannot invite yourself."
+        //        });
+
+        //    bool validTutor = await db.Tutors.AnyAsync(t =>
+        //        t.TutorId == group.TutorId &&
+        //        t.TeachingMode == "Non-Visiting" &&
+        //        (t.Status == "Approved" || t.Status == "Active"));
+
+        //    if (!validTutor)
+        //        return BadRequest(new
+        //        {
+        //            message = "Only approved Non-Visiting tutors are allowed."
+        //        });
+
+        //    var selectedStudent = await db.Students
+        //        .FirstOrDefaultAsync(s => s.StudentId == model.StudentId);
+
+        //    if (selectedStudent == null)
+        //        return NotFound(new { message = "Selected student not found." });
+
+        //    // Verify accepted class request for the same tutor and course.
+        //    bool eligible = await db.StudentCourses.AnyAsync(course =>
+        //            course.StudentId == selectedStudent.StudentId &&
+        //            course.CourseId == group.CourseId
+        //            );
+
+        //        //db.Requests.AnyAsync(r =>
+        //        //r.StudentId == selectedStudent.StudentId &&
+        //        //r.TutorId == group.TutorId &&
+        //        //r.CourseId == group.CourseId &&
+        //        //r.Status == "Accepted");
+
+        //    if (!eligible)
+        //        return BadRequest(new
+        //        {
+        //            message = "This student is not studying this course."
+        //        });
+
+        //    // Check whether student is already an active member.
+        //    bool alreadyMember = await db.StudyGroupMembers.AnyAsync(m =>
+        //        m.StudyGroupId == group.StudyGroupId &&
+        //        m.StudentId == selectedStudent.StudentId &&
+        //        m.Status == "Active");
+
+        //    if (alreadyMember)
+        //        return BadRequest(new
+        //        {
+        //            message = "This student is already a group member."
+        //        });
+
+        //    // Check whether an invitation is already pending.
+        //    bool pendingInvitation = await db.StudyGroupInvitations.AnyAsync(i =>
+        //        i.StudyGroupId == group.StudyGroupId &&
+        //        i.InvitedStudentId == selectedStudent.StudentId &&
+        //        i.Status == "Pending");
+
+        //    if (pendingInvitation)
+        //        return BadRequest(new
+        //        {
+        //            message = "An invitation has already been sent to this student."
+        //        });
+
+        //    // An accepted invitation should already correspond to membership.
+        //    bool acceptedInvitation = await db.StudyGroupInvitations.AnyAsync(i =>
+        //        i.StudyGroupId == group.StudyGroupId &&
+        //        i.InvitedStudentId == selectedStudent.StudentId &&
+        //        i.Status == "Accepted");
+
+        //    if (acceptedInvitation)
+        //        return BadRequest(new
+        //        {
+        //            message = "This student has already accepted an invitation."
+        //        });
+
+        //    int memberCount = await db.StudyGroupMembers.CountAsync(m =>
+        //        m.StudyGroupId == group.StudyGroupId &&
+        //        m.Status == "Active");
+
+        //    int maxStudents = Math.Min(group.MaxStudents, 10);
+
+        //    if (memberCount >= maxStudents)
+        //    {
+        //        group.Status = "Full";
+        //        await db.SaveChangesAsync();
+
+        //        return BadRequest(new
+        //        {
+        //            message = "Group is full. Maximum 10 active members allowed.",
+        //            totalMembers = memberCount,
+        //            maxStudents,
+        //            remainingSlots = 0
+        //        });
+        //    }
+
+        //    // IMPORTANT:
+        //    // Only insert into Study_Group_Invitation.
+        //    // Do not insert into Study_Group_Member here.
+        //    var invitation = new StudyGroupInvitation
+        //    {
+        //        StudyGroupId = group.StudyGroupId,
+        //        InvitedStudentId = selectedStudent.StudentId,
+        //        InvitedByStudentId = currentStudent.StudentId,
+        //        InvitationDate = DateTime.Now,
+        //        Status = "Pending"
+        //    };
+
+        //    db.StudyGroupInvitations.Add(invitation);
+
+        //    await db.SaveChangesAsync();
+
+        //    var inviterName = await db.Users
+        //        .Where(u => u.UserId == currentStudent.UserId)
+        //        .Select(u => u.FullName)
+        //        .FirstOrDefaultAsync();
+
+        //    return Ok(new
+        //    {
+        //        message = "Group invitation sent successfully. Waiting for student response.",
+
+        //        invitationId = invitation.InvitationId,
+        //        studyGroupId = group.StudyGroupId,
+        //        groupName = group.GroupName,
+
+        //        invitedStudentId = selectedStudent.StudentId,
+        //        invitedStudentName = await db.Users
+        //            .Where(u => u.UserId == selectedStudent.UserId)
+        //            .Select(u => u.FullName)
+        //            .FirstOrDefaultAsync(),
+
+        //        invitedByStudentId = currentStudent.StudentId,
+        //        invitedByStudentName = inviterName,
+
+        //        status = invitation.Status,
+
+        //        totalMembers = memberCount,
+        //        maxStudents,
+        //        remainingSlots = maxStudents - memberCount
+        //    });
+        //}
+
+        //// GET: /api/Student/my-group-invitations
+        //[HttpGet("my-group-invitations")]
+        //public async Task<IActionResult> GetMyGroupInvitations()
+        //{
+        //    var userIdClaim = User.FindFirst(
+        //        System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        //    if (!int.TryParse(userIdClaim, out int userId))
+        //        return Unauthorized(new { message = "Invalid login." });
+
+        //    var student = await db.Students
+        //        .FirstOrDefaultAsync(s => s.UserId == userId);
+
+        //    if (student == null)
+        //        return NotFound(new { message = "Student not found." });
+
+        //    var invitations = await (
+        //        from i in db.StudyGroupInvitations
+        //        join g in db.StudyGroups
+        //            on i.StudyGroupId equals g.StudyGroupId
+        //        join c in db.Courses
+        //            on g.CourseId equals c.CourseId
+        //        join t in db.Tutors
+        //            on g.TutorId equals t.TutorId
+        //        where i.InvitedStudentId == student.StudentId
+        //              && i.Status == "Pending"
+        //        select new
+        //        {
+        //            invitationId = i.InvitationId,
+
+        //            studyGroupId = g.StudyGroupId,
+        //            groupName = g.GroupName,
+
+        //            courseId = c.CourseId,
+        //            courseTitle = c.CourseTitle,
+
+        //            tutorId = t.TutorId,
+
+        //            tutorName = db.Users
+        //                .Where(u => u.UserId == t.UserId)
+        //                .Select(u => u.FullName)
+        //                .FirstOrDefault(),
+
+        //            invitedByStudentId = i.InvitedByStudentId,
+
+        //            invitedByStudentName = db.Users
+        //                .Where(u => u.UserId ==
+        //                    db.Students
+        //                        .Where(s => s.StudentId == i.InvitedByStudentId)
+        //                        .Select(s => s.UserId)
+        //                        .FirstOrDefault())
+        //                .Select(u => u.FullName)
+        //                .FirstOrDefault(),
+
+        //            invitationDate = i.InvitationDate,
+        //            invitationStatus = i.Status,
+        //            groupStatus = g.Status,
+        //            g.MaxStudents
+        //        })
+        //        .OrderByDescending(i => i.invitationDate)
+        //        .ToListAsync();
+
+        //    var result = new List<object>();
+
+        //    foreach (var invitation in invitations)
+        //    {
+        //        int activeMembers = await db.StudyGroupMembers.CountAsync(m =>
+        //            m.StudyGroupId == invitation.studyGroupId &&
+        //            m.Status == "Active");
+
+        //        result.Add(new
+        //        {
+        //            invitation.invitationId,
+        //            invitation.studyGroupId,
+        //            invitation.groupName,
+        //            invitation.courseId,
+        //            invitation.courseTitle,
+        //            invitation.tutorId,
+        //            invitation.tutorName,
+        //            invitation.invitedByStudentId,
+        //            invitation.invitedByStudentName,
+        //            invitation.invitationDate,
+        //            invitation.invitationStatus,
+        //            totalMembers = activeMembers,
+        //            maxStudents = Math.Min(invitation.MaxStudents, 10)
+        //        });
+        //    }
+
+        //    return Ok(new
+        //    {
+        //        totalInvitations = result.Count,
+        //        invitations = result
+        //    });
+        //}
+
+        //// POST: /api/Student/respond-group-invitation
+        //[HttpPost("respond-group-invitation")]
+        //public async Task<IActionResult> RespondGroupInvitation([FromBody] RespondGroupInvitationDTO model)
+        //{
+        //    var userIdClaim = User.FindFirst(
+        //        System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        //    if (!int.TryParse(userIdClaim, out int userId))
+        //        return Unauthorized(new { message = "Invalid login." });
+
+        //    if (model == null || model.InvitationId <= 0)
+        //        return BadRequest(new
+        //        {
+        //            message = "A valid invitation ID is required."
+        //        });
+
+        //    if (string.IsNullOrWhiteSpace(model.Response))
+        //        return BadRequest(new
+        //        {
+        //            message = "Response is required. Choose Accept or Reject."
+        //        });
+
+        //    string response = model.Response.Trim();
+
+        //    if (!response.Equals("Accept", StringComparison.OrdinalIgnoreCase) &&
+        //        !response.Equals("Reject", StringComparison.OrdinalIgnoreCase))
+        //    {
+        //        return BadRequest(new
+        //        {
+        //            message = "Invalid response. Only Accept or Reject is allowed."
+        //        });
+        //    }
+
+        //    var student = await db.Students
+        //        .FirstOrDefaultAsync(s => s.UserId == userId);
+
+        //    if (student == null)
+        //        return NotFound(new { message = "Student not found." });
+
+        //    await using var transaction =
+        //        await db.Database.BeginTransactionAsync(
+        //            System.Data.IsolationLevel.Serializable);
+
+        //    try
+        //    {
+        //        var invitation = await db.StudyGroupInvitations
+        //            .FirstOrDefaultAsync(i =>
+        //                i.InvitationId == model.InvitationId);
+
+        //        if (invitation == null)
+        //        {
+        //            await transaction.RollbackAsync();
+
+        //            return NotFound(new
+        //            {
+        //                message = "Group invitation not found."
+        //            });
+        //        }
+
+        //        // Only the invited student can respond.
+        //        if (invitation.InvitedStudentId != student.StudentId)
+        //        {
+        //            await transaction.RollbackAsync();
+
+        //            return StatusCode(403, new
+        //            {
+        //                message = "You are not authorized to respond to this invitation."
+        //            });
+        //        }
+
+        //        if (invitation.Status != "Pending")
+        //        {
+        //            await transaction.RollbackAsync();
+
+        //            return BadRequest(new
+        //            {
+        //                message = $"This invitation has already been {invitation.Status.ToLower()}."
+        //            });
+        //        }
+
+        //        var group = await db.StudyGroups
+        //            .FirstOrDefaultAsync(g =>
+        //                g.StudyGroupId == invitation.StudyGroupId);
+
+        //        if (group == null)
+        //        {
+        //            await transaction.RollbackAsync();
+
+        //            return NotFound(new
+        //            {
+        //                message = "Study group not found."
+        //            });
+        //        }
+
+        //        // =========================================
+        //        // REJECT INVITATION
+        //        // =========================================
+
+        //        if (response.Equals("Reject", StringComparison.OrdinalIgnoreCase))
+        //        {
+        //            invitation.Status = "Rejected";
+
+        //            await db.SaveChangesAsync();
+        //            await transaction.CommitAsync();
+
+        //            return Ok(new
+        //            {
+        //                message = "Group invitation rejected successfully.",
+
+        //                invitationId = invitation.InvitationId,
+        //                studyGroupId = group.StudyGroupId,
+        //                groupName = group.GroupName,
+
+        //                studentId = student.StudentId,
+        //                invitationStatus = invitation.Status,
+
+        //                isMember = false
+        //            });
+        //        }
+
+        //        // =========================================
+        //        // ACCEPT INVITATION
+        //        // =========================================
+
+        //        if (group.Status != "Open")
+        //        {
+        //            await transaction.RollbackAsync();
+
+        //            return BadRequest(new
+        //            {
+        //                message = "This study group is no longer open for new members.",
+        //                groupStatus = group.Status
+        //            });
+        //        }
+
+        //        // Verify the tutor is still approved and Non-Visiting.
+        //        bool validTutor = await db.Tutors.AnyAsync(t =>
+        //            t.TutorId == group.TutorId &&
+        //            t.TeachingMode == "Non-Visiting" &&
+        //            (t.Status == "Approved"||t.Status=="Active"));
+
+        //        if (!validTutor)
+        //        {
+        //            await transaction.RollbackAsync();
+
+        //            return BadRequest(new
+        //            {
+        //                message = "The tutor associated with this group is no longer eligible."
+        //            });
+        //        }
+
+        //        // Verify that the invited student still has an accepted
+        //        // class request for this exact tutor and course.
+        //        bool eligible = await db.StudentCourses.AnyAsync(course =>
+        //            course.StudentId == student.StudentId &&
+        //            course.CourseId == group.CourseId
+        //            );
+        //        //await db.Requests.AnyAsync(r =>
+        //        //r.StudentId == student.StudentId &&
+        //        //r.TutorId == group.TutorId &&
+        //        //r.CourseId == group.CourseId &&
+        //        //r.Status == "Accepted");
+
+        //        if (!eligible)
+        //        {
+        //            await transaction.RollbackAsync();
+
+        //            return BadRequest(new
+        //            {
+        //                message = "You are no longer eligible for this group because you do not have an accepted class request for this tutor and course."
+        //            });
+        //        }
+
+        //        int maxStudents = Math.Min(group.MaxStudents, 10);
+
+        //        int memberCount = await db.StudyGroupMembers.CountAsync(m =>
+        //            m.StudyGroupId == group.StudyGroupId &&
+        //            m.Status == "Active");
+
+        //        if (memberCount >= maxStudents)
+        //        {
+        //            group.Status = "Full";
+
+        //            await db.SaveChangesAsync();
+        //            await transaction.CommitAsync();
+
+        //            return BadRequest(new
+        //            {
+        //                message = "Sorry, this group is already full. Maximum 10 active members allowed.",
+
+        //                totalMembers = memberCount,
+        //                maxStudents,
+        //                remainingSlots = 0
+        //            });
+        //        }
+
+        //        // Check if a previous Left/Removed membership exists.
+        //        var existingMember = await db.StudyGroupMembers
+        //            .FirstOrDefaultAsync(m =>
+        //                m.StudyGroupId == group.StudyGroupId &&
+        //                m.StudentId == student.StudentId);
+
+        //        if (existingMember != null)
+        //        {
+        //            if (existingMember.Status == "Active")
+        //            {
+        //                await transaction.RollbackAsync();
+
+        //                return BadRequest(new
+        //                {
+        //                    message = "You are already an active member of this group."
+        //                });
+        //            }
+
+        //            // Reactivate an existing membership instead of
+        //            // inserting a duplicate record.
+        //            existingMember.Status = "Active";
+        //            existingMember.JoinedDate = DateTime.Now;
+        //        }
+        //        else
+        //        {
+        //            // Only ACCEPTED invitations create group memberships.
+        //            var newMember = new StudyGroupMember
+        //            {
+        //                StudyGroupId = group.StudyGroupId,
+        //                StudentId = student.StudentId,
+        //                JoinedDate = DateTime.Now,
+        //                Status = "Active"
+        //            };
+
+        //            db.StudyGroupMembers.Add(newMember);
+        //        }
+
+        //        // Update invitation status.
+        //        invitation.Status = "Accepted";
+
+        //        int newMemberCount = memberCount + 1;
+
+        //        // Update group status.
+        //        group.Status = newMemberCount >= maxStudents
+        //            ? "Full"
+        //            : "Open";
+
+        //        await db.SaveChangesAsync();
+        //        await transaction.CommitAsync();
+
+        //        return Ok(new
+        //        {
+        //            message = "Congratulations! You have successfully joined the study group.",
+
+        //            invitationId = invitation.InvitationId,
+
+        //            studyGroupId = group.StudyGroupId,
+        //            groupName = group.GroupName,
+
+        //            studentId = student.StudentId,
+
+        //            invitationStatus = invitation.Status,
+
+        //            isMember = true,
+
+        //            totalMembers = newMemberCount,
+        //            maxStudents,
+        //            remainingSlots = Math.Max(0, maxStudents - newMemberCount),
+
+        //            groupStatus = group.Status
+        //        });
+        //    }
+        //    catch
+        //    {
+        //        await transaction.RollbackAsync();
+        //        throw;
+        //    }
+        //}
+
+        //[HttpGet("my-study-groups")]
+        //public async Task<IActionResult> GetMyStudyGroups()
+        //{
+        //    var userIdClaim = User.FindFirst(
+        //        System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        //    if (!int.TryParse(userIdClaim, out int userId))
+        //        return Unauthorized(new { message = "Invalid login." });
+
+        //    var student = await db.Students
+        //        .FirstOrDefaultAsync(s => s.UserId == userId);
+
+        //    if (student == null)
+        //        return NotFound(new { message = "Student not found." });
+
+        //    // Return only groups the student actively belongs to
+        //    // and that use an approved Non-Visiting tutor.
+        //    var groups = await (
+        //        from m in db.StudyGroupMembers
+        //        join g in db.StudyGroups
+        //            on m.StudyGroupId equals g.StudyGroupId
+        //        join c in db.Courses
+        //            on g.CourseId equals c.CourseId
+        //        join t in db.Tutors
+        //            on g.TutorId equals t.TutorId
+        //        where m.StudentId == student.StudentId
+        //              && m.Status == "Active"
+        //              && t.TeachingMode == "Non-Visiting"
+        //              && t.Status == "Approved"
+        //        select new
+        //        {
+        //            g.StudyGroupId,
+        //            g.GroupName,
+        //            g.TutorId,
+        //            g.CourseId,
+        //            courseTitle = c.CourseTitle,
+        //            tutorName = db.Users
+        //                .Where(u => u.UserId == t.UserId)
+        //                .Select(u => u.FullName)
+        //                .FirstOrDefault(),
+        //            g.CreatedByStudentId,
+        //            g.MaxStudents,
+        //            g.Status,
+        //            m.JoinedDate
+        //        })
+        //        .OrderByDescending(g => g.JoinedDate)
+        //        .ToListAsync();
+
+        //    var result = new List<object>();
+
+        //    foreach (var group in groups)
+        //    {
+        //        int count = await db.StudyGroupMembers.CountAsync(m =>
+        //            m.StudyGroupId == group.StudyGroupId &&
+        //            m.Status == "Active");
+
+        //        int maxStudents = Math.Min(group.MaxStudents, 10);
+
+        //        result.Add(new
+        //        {
+        //            group.StudyGroupId,
+        //            group.GroupName,
+        //            group.TutorId,
+        //            group.tutorName,
+        //            group.CourseId,
+        //            group.courseTitle,
+        //            group.CreatedByStudentId,
+        //            maxStudents,
+        //            totalMembers = count,
+        //            remainingSlots = Math.Max(0, maxStudents - count),
+        //            group.Status,
+        //            isCreator = group.CreatedByStudentId == student.StudentId,
+        //            group.JoinedDate
+        //        });
+        //    }
+
+        //    return Ok(result);
+        //}
         // GET: /api/Student/non-visiting-group-tutors
         // Dropdown 1: Tutors this student can create a group with.
         [HttpGet("non-visiting-group-tutors")]
@@ -8378,16 +9379,12 @@ namespace HouseofTutorAPI.Controllers
                     t.TeachingMode == "Non-Visiting" &&
                     (t.Status == "Approved" || t.Status == "Active") &&
 
-                    // The logged-in student must have an accepted request
-                    // for at least one course with this tutor.
-                    db.Requests.Any(r =>
-                        r.StudentId == student.StudentId &&
-                        r.TutorId == t.TutorId &&
-                        r.Status == "Accepted") &&
-
-                    // Tutor must have at least one course assigned.
+                    // Eligibility comes only from shared course enrollment.
                     db.TutorCourses.Any(tc =>
-                        tc.TutorId == t.TutorId))
+                        tc.TutorId == t.TutorId &&
+                        db.StudentCourses.Any(sc =>
+                            sc.StudentId == student.StudentId &&
+                            sc.CourseId == tc.CourseId)))
                 .Select(t => new
                 {
                     tutorId = t.TutorId,
@@ -8408,7 +9405,7 @@ namespace HouseofTutorAPI.Controllers
 
 
         // GET: /api/Student/non-visiting-group-tutor-courses?tutorId=1
-        // Dropdown 2: Courses this student studies with the selected tutor.
+        // Dropdown 2: Enrolled courses also taught by the selected tutor.
         [HttpGet("non-visiting-group-tutor-courses")]
         public async Task<IActionResult> GetNonVisitingGroupTutorCourses([FromQuery] int tutorId)
         {
@@ -8443,15 +9440,13 @@ namespace HouseofTutorAPI.Controllers
 
             // Return only courses that:
             // 1. The tutor teaches.
-            // 2. The logged-in student has an accepted request for with this tutor.
+            // 2. The logged-in student is enrolled in through Student_Course.
             var courses = await db.TutorCourses
                 .Where(tc =>
                     tc.TutorId == tutorId &&
-                    db.Requests.Any(r =>
-                        r.StudentId == student.StudentId &&
-                        r.TutorId == tutorId &&
-                        r.CourseId == tc.CourseId &&
-                        r.Status == "Accepted"))
+                    db.StudentCourses.Any(sc =>
+                        sc.StudentId == student.StudentId &&
+                        sc.CourseId == tc.CourseId))
                 .Join(
                     db.Courses,
                     tc => tc.CourseId,
@@ -8521,18 +9516,16 @@ namespace HouseofTutorAPI.Controllers
                 });
             }
 
-            // The creator must be studying this course with this tutor.
-            bool creatorIsEligible = await db.Requests.AnyAsync(r =>
-                r.StudentId == student.StudentId &&
-                r.TutorId == model.TutorId &&
-                r.CourseId == model.CourseId &&
-                r.Status == "Accepted");
+            // Course enrollment, not class requests, determines eligibility.
+            bool creatorIsEligible = await db.StudentCourses.AnyAsync(sc =>
+                sc.StudentId == student.StudentId &&
+                sc.CourseId == model.CourseId);
 
             if (!creatorIsEligible)
             {
                 return BadRequest(new
                 {
-                    message = "You must have an accepted request for this course with the selected tutor."
+                    message = "You must be enrolled in the selected course."
                 });
             }
 
@@ -8639,7 +9632,7 @@ namespace HouseofTutorAPI.Controllers
             bool validTutor = await db.Tutors.AnyAsync(t =>
                 t.TutorId == group.TutorId &&
                 t.TeachingMode == "Non-Visiting" &&
-                (t.Status == "Approved"||t.Status=="Active"));
+                (t.Status == "Approved" || t.Status == "Active"));
 
             if (!validTutor)
                 return BadRequest(new
@@ -8665,6 +9658,7 @@ namespace HouseofTutorAPI.Controllers
                     totalMembers = membersCount,
                     maxStudents,
                     remainingSlots = 0,
+                    status = group.Status,
                     students = new object[0]
                 });
             }
@@ -8673,18 +9667,9 @@ namespace HouseofTutorAPI.Controllers
                 .Where(s =>
                     s.StudentId != currentStudent.StudentId &&
 
-                    //// Student must have an accepted class request
-                    //// for this exact tutor and course.
-                    //db.Requests.Any(r =>
-                    //    r.StudentId == s.StudentId &&
-                    //    r.TutorId == group.TutorId &&
-                    //    r.CourseId == group.CourseId &&
-                    //    r.Status == "Accepted") &&
-
-                    db.StudentCourses.Any(course=>
-                    course.StudentId==s.StudentId &&
-                    course.CourseId==group.CourseId
-                    ) &&
+                    db.StudentCourses.Any(sc =>
+                        sc.StudentId == s.StudentId &&
+                        sc.CourseId == group.CourseId) &&
 
                     // Exclude active group members.
                     !db.StudyGroupMembers.Any(m =>
@@ -8692,11 +9677,11 @@ namespace HouseofTutorAPI.Controllers
                         m.StudentId == s.StudentId &&
                         m.Status == "Active") &&
 
-                    // Exclude students who already have an invitation.
+                    // Only Pending invitations exclude a student; keep historical invitations.
                     !db.StudyGroupInvitations.Any(i =>
                         i.StudyGroupId == group.StudyGroupId &&
                         i.InvitedStudentId == s.StudentId &&
-                        (i.Status == "Pending" || i.Status == "Accepted"))
+                        i.Status == "Pending")
                 )
                 .Select(s => new
                 {
@@ -8718,6 +9703,7 @@ namespace HouseofTutorAPI.Controllers
                 totalMembers = membersCount,
                 maxStudents,
                 remainingSlots,
+                status = group.Status,
                 totalEligibleStudents = eligibleStudents.Count,
                 students = eligibleStudents
             });
@@ -8748,8 +9734,12 @@ namespace HouseofTutorAPI.Controllers
             if (currentStudent == null)
                 return NotFound(new { message = "Student not found." });
 
-            var group = await db.StudyGroups
-                .FirstOrDefaultAsync(g => g.StudyGroupId == model.StudyGroupId);
+            // Serialize invitations, acceptances and departures for this group.
+            // Pending invitations do not reserve seats, but duplicate sends must be prevented.
+            await using var transaction = await db.Database.BeginTransactionAsync(
+                System.Data.IsolationLevel.Serializable);
+
+            var group = await LockStudyGroupAsync(model.StudyGroupId);
 
             if (group == null)
                 return NotFound(new { message = "Study group not found." });
@@ -8789,17 +9779,10 @@ namespace HouseofTutorAPI.Controllers
             if (selectedStudent == null)
                 return NotFound(new { message = "Selected student not found." });
 
-            // Verify accepted class request for the same tutor and course.
-            bool eligible = await db.StudentCourses.AnyAsync(course =>
-                    course.StudentId == selectedStudent.StudentId &&
-                    course.CourseId == group.CourseId
-                    );
-
-                //db.Requests.AnyAsync(r =>
-                //r.StudentId == selectedStudent.StudentId &&
-                //r.TutorId == group.TutorId &&
-                //r.CourseId == group.CourseId &&
-                //r.Status == "Accepted");
+            // The invitee must still be enrolled in the group's course.
+            bool eligible = await db.StudentCourses.AnyAsync(sc =>
+                sc.StudentId == selectedStudent.StudentId &&
+                sc.CourseId == group.CourseId);
 
             if (!eligible)
                 return BadRequest(new
@@ -8831,18 +9814,6 @@ namespace HouseofTutorAPI.Controllers
                     message = "An invitation has already been sent to this student."
                 });
 
-            // An accepted invitation should already correspond to membership.
-            bool acceptedInvitation = await db.StudyGroupInvitations.AnyAsync(i =>
-                i.StudyGroupId == group.StudyGroupId &&
-                i.InvitedStudentId == selectedStudent.StudentId &&
-                i.Status == "Accepted");
-
-            if (acceptedInvitation)
-                return BadRequest(new
-                {
-                    message = "This student has already accepted an invitation."
-                });
-
             int memberCount = await db.StudyGroupMembers.CountAsync(m =>
                 m.StudyGroupId == group.StudyGroupId &&
                 m.Status == "Active");
@@ -8853,10 +9824,11 @@ namespace HouseofTutorAPI.Controllers
             {
                 group.Status = "Full";
                 await db.SaveChangesAsync();
+                await transaction.CommitAsync();
 
                 return BadRequest(new
                 {
-                    message = "Group is full. Maximum 10 active members allowed.",
+                    message = $"Group is full. Maximum {maxStudents} active members allowed.",
                     totalMembers = memberCount,
                     maxStudents,
                     remainingSlots = 0
@@ -8878,6 +9850,7 @@ namespace HouseofTutorAPI.Controllers
             db.StudyGroupInvitations.Add(invitation);
 
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             var inviterName = await db.Users
                 .Where(u => u.UserId == currentStudent.UserId)
@@ -8966,18 +9939,102 @@ namespace HouseofTutorAPI.Controllers
                     invitationDate = i.InvitationDate,
                     invitationStatus = i.Status,
                     groupStatus = g.Status,
+                    studyGroup = g,
                     g.MaxStudents
                 })
+                .AsNoTracking()
                 .OrderByDescending(i => i.invitationDate)
                 .ToListAsync();
 
             var result = new List<object>();
+            var now = PakistanTime.Now();
+            var today = DateOnly.FromDateTime(now);
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
+
+            string ClassTime(TimeOnly start, TimeOnly end) =>
+                $"{start.ToString("h:mm tt", culture)} - {end.ToString("h:mm tt", culture)}";
 
             foreach (var invitation in invitations)
             {
                 int activeMembers = await db.StudyGroupMembers.CountAsync(m =>
                     m.StudyGroupId == invitation.studyGroupId &&
                     m.Status == "Active");
+
+                // Reuse the same schedule as the existing Group Classes screen.
+                // Requests are read here ONLY for schedule display, never eligibility.
+                var scheduledClasses = (await db.ScheduledClasses(invitation.studyGroup))
+                    .Where(c => c.Status == "Accepted" && c.ClassDate.ToDateTime(c.EndTime) > now)
+                    .ToList();
+
+                // A tutor's general availability or another group's room is NOT a booking
+                // for this group. Exclude make-up sessions, which have their own invitees.
+                var bookings = await db.LtRoomBookings.AsNoTracking()
+                    .Where(b => b.StudyGroupId == invitation.studyGroupId &&
+                        b.TutorId == invitation.tutorId && b.CourseId == invitation.courseId &&
+                        b.Status == "Booked" && (b.ClassDate == null || b.ClassDate >= today) &&
+                        !db.MakeupClasses.Any(m => m.StudyGroupId == invitation.studyGroupId &&
+                            m.ClassDate == b.ClassDate && m.StartTime == b.StartTime &&
+                            m.EndTime == b.EndTime))
+                    .Select(b => new
+                    {
+                        b.ClassDate,
+                        b.Day,
+                        b.StartTime,
+                        b.EndTime,
+                        roomName = b.LtRoom.RoomName
+                    })
+                    .ToListAsync();
+
+                string? RoomName(DateOnly date, TimeOnly start, TimeOnly end)
+                {
+                    // Prefer a date-specific booking over a recurring booking for that
+                    // slot (for example, when a single class moves to another LT room).
+                    var matches = bookings.Where(b =>
+                        (b.ClassDate == date || (b.ClassDate == null && Scheduling.SameDay(b.Day, date))) &&
+                        b.StartTime <= start && b.EndTime >= end).ToList();
+                    if (matches.Any(b => b.ClassDate == date))
+                        matches = matches.Where(b => b.ClassDate == date).ToList();
+                    var names = matches.Select(b => b.roomName).Distinct().OrderBy(n => n).ToList();
+                    return names.Count == 0 ? null : string.Join(", ", names);
+                }
+
+                var classSchedules = scheduledClasses.Select(c => new
+                {
+                    classDate = (DateOnly?)c.ClassDate,
+                    classDay = c.ClassDate.DayOfWeek.ToString(),
+                    classTime = ClassTime(c.StartTime, c.EndTime),
+                    startTime = c.StartTime,
+                    endTime = c.EndTime,
+                    ltRoomName = RoomName(c.ClassDate, c.StartTime, c.EndTime)
+                }).ToList();
+
+                if (classSchedules.Count == 0)
+                {
+                    // Enrollment-only groups can have explicit LT bookings before any
+                    // accepted class request exists. Recurring bookings retain a null date.
+                    classSchedules = bookings
+                        .Where(b => b.ClassDate == null || b.ClassDate.Value.ToDateTime(b.EndTime) > now)
+                        .GroupBy(b => new
+                        {
+                            b.ClassDate,
+                            day = b.ClassDate?.DayOfWeek.ToString() ?? b.Day,
+                            b.StartTime,
+                            b.EndTime
+                        })
+                        .OrderBy(b => b.Key.ClassDate ?? DateOnly.MaxValue)
+                        .ThenBy(b => b.Key.day).ThenBy(b => b.Key.StartTime)
+                        .Select(b => new
+                        {
+                            classDate = b.Key.ClassDate,
+                            classDay = b.Key.day,
+                            classTime = ClassTime(b.Key.StartTime, b.Key.EndTime),
+                            startTime = b.Key.StartTime,
+                            endTime = b.Key.EndTime,
+                            ltRoomName = (string?)string.Join(", ", b.Select(x => x.roomName).Distinct().OrderBy(n => n))
+                        }).ToList();
+                }
+
+                var firstClass = classSchedules.FirstOrDefault();
 
                 result.Add(new
                 {
@@ -8992,6 +10049,10 @@ namespace HouseofTutorAPI.Controllers
                     invitation.invitedByStudentName,
                     invitation.invitationDate,
                     invitation.invitationStatus,
+                    classTime = firstClass?.classTime,
+                    classDay = firstClass?.classDay,
+                    ltRoomName = firstClass?.ltRoomName,
+                    classSchedules,
                     totalMembers = activeMembers,
                     maxStudents = Math.Min(invitation.MaxStudents, 10)
                 });
@@ -9003,6 +10064,8 @@ namespace HouseofTutorAPI.Controllers
                 invitations = result
             });
         }
+
+
 
         // POST: /api/Student/respond-group-invitation
         [HttpPost("respond-group-invitation")]
@@ -9043,12 +10106,30 @@ namespace HouseofTutorAPI.Controllers
             if (student == null)
                 return NotFound(new { message = "Student not found." });
 
+            // Resolve the group without holding an invitation lock. All writers lock
+            // the parent group first, avoiding invitation -> group lock inversions.
+            var invitationGroupId = await db.StudyGroupInvitations.AsNoTracking()
+                .Where(i => i.InvitationId == model.InvitationId &&
+                    i.InvitedStudentId == student.StudentId)
+                .Select(i => (int?)i.StudyGroupId)
+                .FirstOrDefaultAsync();
+
+            if (invitationGroupId == null)
+            {
+                bool exists = await db.StudyGroupInvitations.AnyAsync(i =>
+                    i.InvitationId == model.InvitationId);
+                return exists
+                    ? StatusCode(403, new { message = "You are not authorized to respond to this invitation." })
+                    : NotFound(new { message = "Group invitation not found." });
+            }
+
             await using var transaction =
                 await db.Database.BeginTransactionAsync(
                     System.Data.IsolationLevel.Serializable);
 
             try
             {
+                var group = await LockStudyGroupAsync(invitationGroupId.Value);
                 var invitation = await db.StudyGroupInvitations
                     .FirstOrDefaultAsync(i =>
                         i.InvitationId == model.InvitationId);
@@ -9083,10 +10164,6 @@ namespace HouseofTutorAPI.Controllers
                         message = $"This invitation has already been {invitation.Status.ToLower()}."
                     });
                 }
-
-                var group = await db.StudyGroups
-                    .FirstOrDefaultAsync(g =>
-                        g.StudyGroupId == invitation.StudyGroupId);
 
                 if (group == null)
                 {
@@ -9128,7 +10205,7 @@ namespace HouseofTutorAPI.Controllers
                 // ACCEPT INVITATION
                 // =========================================
 
-                if (group.Status != "Open")
+                if (group.Status != "Open" && group.Status != "Full")
                 {
                     await transaction.RollbackAsync();
 
@@ -9143,7 +10220,7 @@ namespace HouseofTutorAPI.Controllers
                 bool validTutor = await db.Tutors.AnyAsync(t =>
                     t.TutorId == group.TutorId &&
                     t.TeachingMode == "Non-Visiting" &&
-                    (t.Status == "Approved"||t.Status=="Active"));
+                    (t.Status == "Approved" || t.Status == "Active"));
 
                 if (!validTutor)
                 {
@@ -9155,17 +10232,10 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
-                // Verify that the invited student still has an accepted
-                // class request for this exact tutor and course.
-                bool eligible = await db.StudentCourses.AnyAsync(course =>
-                    course.StudentId == student.StudentId &&
-                    course.CourseId == group.CourseId
-                    );
-                //await db.Requests.AnyAsync(r =>
-                //r.StudentId == student.StudentId &&
-                //r.TutorId == group.TutorId &&
-                //r.CourseId == group.CourseId &&
-                //r.Status == "Accepted");
+                // Recheck enrollment at acceptance time inside the transaction.
+                bool eligible = await db.StudentCourses.AnyAsync(sc =>
+                    sc.StudentId == student.StudentId &&
+                    sc.CourseId == group.CourseId);
 
                 if (!eligible)
                 {
@@ -9173,7 +10243,7 @@ namespace HouseofTutorAPI.Controllers
 
                     return BadRequest(new
                     {
-                        message = "You are no longer eligible for this group because you do not have an accepted class request for this tutor and course."
+                        message = "You are no longer enrolled in this group's course."
                     });
                 }
 
@@ -9192,7 +10262,7 @@ namespace HouseofTutorAPI.Controllers
 
                     return BadRequest(new
                     {
-                        message = "Sorry, this group is already full. Maximum 10 active members allowed.",
+                        message = $"Sorry, this group is already full. Maximum {maxStudents} active members allowed.",
 
                         totalMembers = memberCount,
                         maxStudents,
@@ -9218,10 +10288,15 @@ namespace HouseofTutorAPI.Controllers
                         });
                     }
 
-                    // Reactivate an existing membership instead of
-                    // inserting a duplicate record.
+                    if (existingMember.Status != "Left" && existingMember.Status != "Removed")
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { message = "This membership cannot be reactivated." });
+                    }
+
+                    // Reuse the membership and preserve its original JoinedDate.
+                    // Prior Accepted/Rejected invitations remain unchanged.
                     existingMember.Status = "Active";
-                    existingMember.JoinedDate = DateTime.Now;
                 }
                 else
                 {
@@ -9307,7 +10382,7 @@ namespace HouseofTutorAPI.Controllers
                 where m.StudentId == student.StudentId
                       && m.Status == "Active"
                       && t.TeachingMode == "Non-Visiting"
-                      && t.Status == "Approved"
+                      && (t.Status == "Approved" || t.Status == "Active")
                 select new
                 {
                     g.StudyGroupId,
@@ -9358,6 +10433,70 @@ namespace HouseofTutorAPI.Controllers
             return Ok(result);
         }
 
+        // Every capacity-changing operation must hold this lock until commit.
+        // SQL Server UPDLOCK prevents two acceptances from reading the last seat
+        // simultaneously; HOLDLOCK also protects the key for the transaction.
+        private Task<StudyGroup?> LockStudyGroupAsync(int studyGroupId) =>
+            db.StudyGroups.FromSqlInterpolated($@"
+                SELECT * FROM [Study_Group] WITH (UPDLOCK, HOLDLOCK)
+                WHERE [study_group_id] = {studyGroupId}")
+                .FirstOrDefaultAsync();
+
+        // POST: /api/Student/leave-study-group?studyGroupId=1
+        [HttpPost("leave-study-group")]
+        public async Task<IActionResult> LeaveStudyGroup([FromQuery] int studyGroupId)
+        {
+            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            if (!int.TryParse(userIdClaim, out int userId))
+                return Unauthorized(new { message = "Invalid login." });
+
+            if (studyGroupId <= 0)
+                return BadRequest(new { message = "A valid study group ID is required." });
+
+            var student = await db.Students.FirstOrDefaultAsync(s => s.UserId == userId);
+            if (student == null)
+                return NotFound(new { message = "Student not found." });
+
+            await using var transaction = await db.Database.BeginTransactionAsync(
+                System.Data.IsolationLevel.Serializable);
+
+            var group = await LockStudyGroupAsync(studyGroupId);
+            if (group == null)
+                return NotFound(new { message = "Study group not found." });
+
+            var member = await db.StudyGroupMembers.FirstOrDefaultAsync(m =>
+                m.StudyGroupId == studyGroupId && m.StudentId == student.StudentId &&
+                m.Status == "Active");
+
+            if (member == null)
+                return BadRequest(new { message = "You are not an active member of this group." });
+
+            // Never delete membership or invitation history.
+            member.Status = "Left";
+            await db.SaveChangesAsync();
+
+            int maxStudents = Math.Min(group.MaxStudents, 10);
+            int memberCount = await db.StudyGroupMembers.CountAsync(m =>
+                m.StudyGroupId == studyGroupId && m.Status == "Active");
+
+            if (group.Status != "Completed" && group.Status != "Cancelled")
+                group.Status = memberCount >= maxStudents ? "Full" : "Open";
+
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                message = "You have left the study group.",
+                studyGroupId,
+                studentId = student.StudentId,
+                membershipStatus = member.Status,
+                totalMembers = memberCount,
+                maxStudents,
+                remainingSlots = Math.Max(0, maxStudents - memberCount),
+                groupStatus = group.Status
+            });
+        }
         private double CalculateDistance(double lat1, double lon1, double lat2, double lon2)
         {
             // Earth radius in kilometers
