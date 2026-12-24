@@ -3615,6 +3615,92 @@ namespace HouseofTutorAPI.Controllers
                 }
 
                 // =========================================
+                // STEP 11.6: LT ROOM AVAILABILITY
+                //
+                // A Non-Visiting tutor holds the class in an LT room,
+                // so every selected weekly slot must have an LT room
+                // that is open and still has free capacity. The room
+                // itself is booked when the tutor accepts the request
+                // (Tutor/accept-request), here we only refuse to send
+                // a request that can never be seated.
+                // =========================================
+
+                var nonVisitingTutorIds = tutors
+                    .Where(t => string.Equals(
+                        t.TeachingMode,
+                        "Non-Visiting",
+                        StringComparison.OrdinalIgnoreCase))
+                    .Select(t => t.TutorId)
+                    .ToList();
+
+                // "monday|4:00-5:00pm" -> "LT-1": rooms the request will hold
+                var ltRoomNamesBySlot =
+                    new Dictionary<string, string>();
+
+                if (nonVisitingTutorIds.Count > 0)
+                {
+                    var slotsWithoutRoom = new List<object>();
+
+                    foreach (var tutorSlot in dto.tutor_requests
+                        .Where(x => nonVisitingTutorIds.Contains(x.tutor_id)))
+                    {
+                        foreach (var slot in
+                            normalizedSlotsByTutor[tutorSlot.tutor_id])
+                        {
+                            if (!TryParseTimeRange(
+                                    slot.Time,
+                                    out TimeSpan slotStart,
+                                    out TimeSpan slotEnd))
+                            {
+                                continue;
+                            }
+
+                            string slotKey =
+                                NormalizeDay(slot.Day) + "|" +
+                                NormalizeTime(slot.Time);
+
+                            if (ltRoomNamesBySlot.ContainsKey(slotKey))
+                            {
+                                continue;
+                            }
+
+                            var ltRoom = await db.FindAvailableLtRoom(
+                                slot.Day,
+                                TimeOnly.FromTimeSpan(slotStart),
+                                TimeOnly.FromTimeSpan(slotEnd));
+
+                            if (ltRoom == null)
+                            {
+                                slotsWithoutRoom.Add(new
+                                {
+                                    tutor_id = tutorSlot.tutor_id,
+                                    day = slot.Day,
+                                    time = slot.Time
+                                });
+
+                                continue;
+                            }
+
+                            ltRoomNamesBySlot[slotKey] = ltRoom.RoomName;
+                        }
+                    }
+
+                    if (slotsWithoutRoom.Count > 0)
+                    {
+                        return BadRequest(new
+                        {
+                            success = false,
+
+                            message =
+                                "No LT room is available for the selected " +
+                                "slot(s). Choose another day or time.",
+
+                            unavailable_slots = slotsWithoutRoom
+                        });
+                    }
+                }
+
+                // =========================================
                 // STEP 12: CHECK EXISTING SEARCHING GROUP
                 // =========================================
 
@@ -3933,7 +4019,17 @@ namespace HouseofTutorAPI.Controllers
                             {
                                 day = s.Day,
 
-                                time = s.Time
+                                time = s.Time,
+
+                                // LT room that will be booked when
+                                // this tutor accepts (Non-Visiting).
+                                lt_room_name = ltRoomNamesBySlot
+                                    .TryGetValue(
+                                        NormalizeDay(s.Day) + "|" +
+                                        NormalizeTime(s.Time),
+                                        out string? roomName)
+                                        ? roomName
+                                        : null
                             })
                             .ToList()
                     }).ToList()
@@ -9575,7 +9671,51 @@ namespace HouseofTutorAPI.Controllers
                 db.StudyGroupMembers.Add(member);
                 await db.SaveChangesAsync();
 
+                // =====================================
+                // HAND THE CREATOR'S LT ROOM OVER TO THE GROUP
+                //
+                // When the creator is already taking this course with
+                // this Non-Visiting tutor, the LT room of those
+                // classes is already booked for the creator. Point
+                // those bookings at the new group so invited
+                // students see the room in their invitation.
+                // =====================================
+
+                int groupTutorId = model.TutorId;
+
+                var creatorBookings = await db.LtRoomBookings
+                    .Where(b =>
+                        b.TutorId == groupTutorId &&
+                        b.CourseId == model.CourseId &&
+                        b.StudentId == student.StudentId &&
+                        b.StudyGroupId == null &&
+                        b.Status == "Booked")
+                    .ToListAsync();
+
+                foreach (var booking in creatorBookings)
+                {
+                    booking.StudyGroupId = group.StudyGroupId;
+                }
+
+                await db.SaveChangesAsync();
+
                 await transaction.CommitAsync();
+
+                // Rooms now attached to the group, shown to invited students
+                // on the group invitation screen.
+                var groupRooms = await db.LtRoomBookings
+                    .AsNoTracking()
+                    .Where(b =>
+                        b.StudyGroupId == group.StudyGroupId &&
+                        b.Status == "Booked")
+                    .Select(b => new
+                    {
+                        day = b.Day,
+                        start_time = b.StartTime,
+                        end_time = b.EndTime,
+                        lt_room_name = b.LtRoom.RoomName
+                    })
+                    .ToListAsync();
 
                 return Ok(new
                 {
@@ -9587,7 +9727,8 @@ namespace HouseofTutorAPI.Controllers
                     totalMembers = 1,
                     maxStudents = group.MaxStudents,
                     remainingSlots = group.MaxStudents - 1,
-                    status = group.Status
+                    status = group.Status,
+                    lt_room_bookings = groupRooms
                 });
             }
             catch
@@ -9968,8 +10109,14 @@ namespace HouseofTutorAPI.Controllers
 
                 // A tutor's general availability or another group's room is NOT a booking
                 // for this group. Exclude make-up sessions, which have their own invitees.
+                // A room held for the group creator's own Non-Visiting classes
+                // (student_id set, no group yet) belongs to this group too, which is
+                // the same rule ScheduledClasses() uses for the class list.
+                int groupCreatorId = invitation.studyGroup.CreatedByStudentId;
+
                 var bookings = await db.LtRoomBookings.AsNoTracking()
-                    .Where(b => b.StudyGroupId == invitation.studyGroupId &&
+                    .Where(b => (b.StudyGroupId == invitation.studyGroupId ||
+                            (b.StudyGroupId == null && b.StudentId == groupCreatorId)) &&
                         b.TutorId == invitation.tutorId && b.CourseId == invitation.courseId &&
                         b.Status == "Booked" && (b.ClassDate == null || b.ClassDate >= today) &&
                         !db.MakeupClasses.Any(m => m.StudyGroupId == invitation.studyGroupId &&

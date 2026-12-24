@@ -930,6 +930,117 @@ namespace HouseofTutorAPI.Controllers
                         .ToList();
 
                     // =================================================
+                    // STEP 7.5: BOOK THE LT ROOM(S)
+                    //
+                    // A Non-Visiting tutor teaches in an LT room, so
+                    // accepting the plan must reserve a room for every
+                    // weekly slot of the course. The booking is
+                    // recurring (class_date is NULL) and is released
+                    // again when the course is completed or the
+                    // student leaves the course.
+                    // =================================================
+
+                    var tutorTeachingMode = await db.Tutors
+                        .AsNoTracking()
+                        .Where(t => t.TutorId == request.TutorId)
+                        .Select(t => t.TeachingMode)
+                        .FirstOrDefaultAsync();
+
+                    var bookedRoomNames = new List<string>();
+
+                    if (string.Equals(
+                            tutorTeachingMode,
+                            "Non-Visiting",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (var slot in selectedSlots)
+                        {
+                            if (!Scheduling.TryRange(
+                                    slot.Time,
+                                    out TimeOnly slotStart,
+                                    out TimeOnly slotEnd))
+                            {
+                                return BadRequest(new
+                                {
+                                    message =
+                                        "Invalid class time in the course plan: " +
+                                        $"{slot.Day} {slot.Time}."
+                                });
+                            }
+
+                            bool alreadyBooked =
+                                await db.HasRecurringLtRoomBooking(
+                                    request.TutorId.Value,
+                                    request.CourseId.Value,
+                                    request.StudentId,
+                                    request.StudyGroupId,
+                                    slot.Day,
+                                    slotStart,
+                                    slotEnd);
+
+                            if (alreadyBooked)
+                            {
+                                continue;
+                            }
+
+                            var ltRoom = await db.FindAvailableLtRoom(
+                                slot.Day,
+                                slotStart,
+                                slotEnd);
+
+                            if (ltRoom == null)
+                            {
+                                return BadRequest(new
+                                {
+                                    message =
+                                        "No LT room is available for " +
+                                        $"{slot.Day} {slot.Time}. " +
+                                        "The class cannot be scheduled until " +
+                                        "a room is free.",
+
+                                    day = slot.Day,
+                                    time = slot.Time
+                                });
+                            }
+
+                            db.LtRoomBookings.Add(
+                                Scheduling.NewRecurringLtRoomBooking(
+                                    ltRoom,
+                                    request.TutorId.Value,
+                                    request.CourseId.Value,
+                                    request.StudentId,
+                                    request.StudyGroupId,
+                                    slot.Day,
+                                    slotStart,
+                                    slotEnd));
+
+                            bookedRoomNames.Add(
+                                $"{slot.Day} {slot.Time} - {ltRoom.RoomName}");
+                        }
+
+                        // A room must exist for every weekly slot.
+                        if (bookedRoomNames.Count == 0)
+                        {
+                            var existingRooms = await db.LtRoomBookings
+                                .AsNoTracking()
+                                .Where(b =>
+                                    b.TutorId == request.TutorId &&
+                                    b.CourseId == request.CourseId &&
+                                    b.StudentId == request.StudentId &&
+                                    b.Status == "Booked")
+                                .Select(b => new
+                                {
+                                    b.Day,
+                                    roomName = b.LtRoom.RoomName
+                                })
+                                .ToListAsync();
+
+                            bookedRoomNames.AddRange(
+                                existingRooms.Select(r => $"{r.Day} - {r.roomName}"));
+                        }
+                    }
+
+                    // =================================================
                     // STEP 8: UPDATE FIRST REQUEST
                     // =================================================
 
@@ -1092,7 +1203,10 @@ namespace HouseofTutorAPI.Controllers
                             day = s.Day,
 
                             time = s.Time
-                        }).ToList()
+                        }).ToList(),
+
+                        // LT rooms held for this course (Non-Visiting tutor)
+                        lt_room_bookings = bookedRoomNames
                     });
                 }
 
@@ -4862,6 +4976,14 @@ namespace HouseofTutorAPI.Controllers
 
                 tutorCourse.CompletedDate = DateTime.Now;
 
+                // Free the LT room(s) held for this student's course. The
+                // recurring bookings were created when the plan was accepted.
+                await db.ReleaseLtRoomBookings(
+                    tutor.TutorId,
+                    request.CourseId,
+                    request.StudentId,
+                    "Completed");
+
                 if (!string.IsNullOrWhiteSpace(request.Grade))
                 {
                     tutorCourse.Grade =
@@ -5099,6 +5221,14 @@ namespace HouseofTutorAPI.Controllers
 
             tutorCourse.IsCompleted = true;
             tutorCourse.CompletedDate = DateTime.UtcNow;
+
+            // Free every LT room held for this tutor + course once the course
+            // is completed, so the rooms become available again.
+            await db.ReleaseLtRoomBookings(
+                tutor.TutorId,
+                request.CourseId,
+                null,
+                "Completed");
 
             await db.SaveChangesAsync();
 
@@ -6812,6 +6942,7 @@ namespace HouseofTutorAPI.Controllers
     }
 
 }
+
 
 
 

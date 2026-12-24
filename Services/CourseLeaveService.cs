@@ -292,6 +292,14 @@ public sealed class CourseLeaveService
                 _db.RequestSlots.RemoveRange(requestSlots);
             }
 
+            // The student no longer attends, so the recurring LT room booking
+            // of this Non-Visiting course is cancelled and the room is free.
+            await _db.ReleaseLtRoomBookings(
+                assignedTutorId.Value,
+                group.CourseId,
+                student.StudentId,
+                "Cancelled");
+
             await _db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
 

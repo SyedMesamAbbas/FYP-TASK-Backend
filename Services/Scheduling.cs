@@ -4,6 +4,20 @@ using Microsoft.EntityFrameworkCore;
 
 namespace HouseofTutorAPI.Services;
 
+/// <summary>An active LT room that still has free capacity for one weekly slot.</summary>
+public sealed class LtRoomOption
+{
+    public int LtRoomId { get; init; }
+
+    public string RoomName { get; init; } = "";
+
+    public int Capacity { get; init; }
+
+    public int BookedCount { get; init; }
+
+    public int RemainingCapacity => Capacity - BookedCount;
+}
+
 /// <summary>Time-clash and LT room checks shared by attendance and make-up classes.</summary>
 public static class Scheduling
 {
@@ -79,4 +93,163 @@ public static class Scheduling
     private static bool TryTime(string value, out TimeOnly time) =>
         TimeOnly.TryParseExact(value, new[] { "h:mmtt", "htt", "H:mm" },
             CultureInfo.InvariantCulture, DateTimeStyles.None, out time);
+
+    // ---------------------------------------------------------------------
+    // LT room booking for Non-Visiting tutor classes
+    //
+    // A Non-Visiting tutor class is held in an LT room, so requesting that
+    // tutor also needs an LT room. The room is picked with exactly the rules
+    // the tutor search already applies (Student/search-non-visiting-tutors):
+    //   * only rooms with status "Active"
+    //   * the room must be open ("Available") on that weekday and inside the
+    //     requested time
+    //   * the number of concurrent "Booked" bookings must be below capacity
+    // ---------------------------------------------------------------------
+
+    /// <summary>Compares "Mon"/"Monday" style day names.</summary>
+    public static bool SameDayName(string? left, string? right)
+    {
+        var a = DayKey(left);
+        return a.Length > 0 && a == DayKey(right);
+    }
+
+    private static string DayKey(string? day)
+    {
+        var value = (day ?? "").Trim();
+        return value.Length >= 3 ? value[..3].ToLowerInvariant() : value.ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// First active LT room with free capacity for <paramref name="start"/>-<paramref name="end"/>
+    /// on <paramref name="day"/>. <paramref name="date"/> may be null for a
+    /// recurring weekly booking.
+    /// </summary>
+    public static async Task<LtRoomOption?> FindAvailableLtRoom(this HouseofTutorContext db,
+        string? day, TimeOnly start, TimeOnly end, DateOnly? date = null)
+    {
+        if (string.IsNullOrWhiteSpace(day) || end <= start) return null;
+
+        var rooms = await db.LtRooms.AsNoTracking()
+            .Where(r => r.Status == "Active")
+            .OrderBy(r => r.LtRoomId)
+            .ToListAsync();
+
+        if (rooms.Count == 0) return null;
+
+        var roomIds = rooms.Select(r => r.LtRoomId).ToList();
+
+        var windows = await db.LtRoomSchedules.AsNoTracking()
+            .Where(s => roomIds.Contains(s.LtRoomId) && s.Status == "Available")
+            .ToListAsync();
+
+        // Recurring bookings (class_date IS NULL) occupy every matching weekday,
+        // date specific bookings only their own date.
+        var bookings = await db.LtRoomBookings.AsNoTracking()
+            .Where(b => roomIds.Contains(b.LtRoomId) && b.Status == "Booked")
+            .Select(b => new { b.LtRoomId, b.Day, b.StartTime, b.EndTime, b.ClassDate })
+            .ToListAsync();
+
+        foreach (var room in rooms)
+        {
+            bool roomOpen = windows
+                .Where(s => s.LtRoomId == room.LtRoomId && SameDayName(s.Day, day))
+                .Where(s => s.StartDate == null || date == null || s.StartDate <= date)
+                .Where(s => s.EndDate == null || date == null || s.EndDate >= date)
+                .Any(s => WindowCovers(s.Time, start, end));
+
+            if (!roomOpen) continue;
+
+            int booked = bookings.Count(b =>
+                b.LtRoomId == room.LtRoomId &&
+                Occupies(b.Day, b.ClassDate, b.StartTime, b.EndTime, day, date, start, end));
+
+            int capacity = Math.Max(room.Capacity, 1);
+            if (booked >= capacity) continue;
+
+            return new LtRoomOption
+            {
+                LtRoomId = room.LtRoomId,
+                RoomName = room.RoomName,
+                Capacity = capacity,
+                BookedCount = booked
+            };
+        }
+
+        return null;
+    }
+
+    /// <summary>A room window must fully cover the class slot.</summary>
+    private static bool WindowCovers(string range, TimeOnly start, TimeOnly end) =>
+        !TryRange(range, out var from, out var to) || (from <= start && to >= end);
+
+    private static bool Occupies(string bookedDay, DateOnly? bookedDate,
+        TimeOnly bookedStart, TimeOnly bookedEnd,
+        string wantedDay, DateOnly? wantedDate, TimeOnly wantedStart, TimeOnly wantedEnd)
+    {
+        if (!(bookedStart < wantedEnd && wantedStart < bookedEnd)) return false;
+
+        if (bookedDate.HasValue)
+            return wantedDate.HasValue
+                ? bookedDate.Value == wantedDate.Value
+                : SameDay(bookedDay, bookedDate.Value);
+
+        return SameDayName(bookedDay, wantedDay);
+    }
+
+    /// <summary>
+    /// True when this tutor/course/student already holds a recurring booking for
+    /// the same weekly slot, so accepting twice cannot double book the room.
+    /// </summary>
+    public static async Task<bool> HasRecurringLtRoomBooking(this HouseofTutorContext db,
+        int tutorId, int courseId, int? studentId, int? studyGroupId,
+        string? day, TimeOnly start, TimeOnly end)
+    {
+        var rows = await db.LtRoomBookings.AsNoTracking()
+            .Where(b => b.TutorId == tutorId && b.CourseId == courseId
+                        && b.Status == "Booked" && b.ClassDate == null
+                        && b.StudentId == studentId && b.StudyGroupId == studyGroupId)
+            .Select(b => new { b.Day, b.StartTime, b.EndTime })
+            .ToListAsync();
+
+        return rows.Any(b => SameDayName(b.Day, day) && b.StartTime == start && b.EndTime == end);
+    }
+
+    /// <summary>
+    /// Books a room for one weekly slot of the course (recurring: class_date is
+    /// left NULL so the room is held every week until it is released).
+    /// </summary>
+    public static LtRoomBooking NewRecurringLtRoomBooking(LtRoomOption room,
+        int tutorId, int courseId, int? studentId, int? studyGroupId,
+        string day, TimeOnly start, TimeOnly end) => new()
+        {
+            LtRoomId = room.LtRoomId,
+            TutorId = tutorId,
+            CourseId = courseId,
+            StudentId = studentId,
+            StudyGroupId = studyGroupId,
+            Day = day.Trim(),
+            StartTime = start,
+            EndTime = end,
+            ClassDate = null,
+            Status = "Booked",
+            CreatedDate = PakistanTime.Now()
+        };
+
+    /// <summary>
+    /// Frees the room again: used when a course is completed or a student leaves
+    /// the course. Status only allows Booked / Cancelled / Completed.
+    /// </summary>
+    public static async Task<int> ReleaseLtRoomBookings(this HouseofTutorContext db,
+        int tutorId, int courseId, int? studentId, string newStatus = "Completed")
+    {
+        var query = db.LtRoomBookings.Where(b =>
+            b.TutorId == tutorId && b.CourseId == courseId && b.Status == "Booked");
+
+        if (studentId.HasValue) query = query.Where(b => b.StudentId == studentId);
+
+        var rows = await query.ToListAsync();
+        foreach (var row in rows) row.Status = newStatus;
+
+        return rows.Count;
+    }
 }
