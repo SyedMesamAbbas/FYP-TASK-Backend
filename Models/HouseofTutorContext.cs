@@ -122,6 +122,10 @@ public partial class HouseofTutorContext : DbContext
     public virtual DbSet<IndividualClassAttendance> IndividualClassAttendances { get; set; } = null!;
 
     public virtual DbSet<IndividualClassTopic> IndividualClassTopics { get; set; } = null!;
+    public virtual DbSet<TutorReplacementClassTransfer> TutorReplacementClassTransfers { get; set; }
+    // Smart Tutor Replacement & Student Transfer Management System
+    // (tables created by TutorReplacement_Migration.sql)
+    public virtual DbSet<TutorReplacementRequest> TutorReplacementRequests { get; set; }
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) { }
 
@@ -1109,6 +1113,36 @@ public partial class HouseofTutorContext : DbContext
                 .HasConstraintName("FK__Study_Gro__study__03BB8E22");
         });
 
+        //modelBuilder.Entity<Tutor>(entity =>
+        //{
+        //    entity.HasKey(e => e.TutorId).HasName("PK__Tutor__50DE5D0142BF8F72");
+
+        //    entity.ToTable("Tutor");
+
+        //    entity.Property(e => e.TutorId).HasColumnName("tutor_id");
+        //    entity.Property(e => e.Experience).HasColumnName("experience");
+        //    entity.Property(e => e.Location)
+        //        .IsUnicode(false)
+        //        .HasColumnName("location");
+        //    entity.Property(e => e.Qualification)
+        //        .HasMaxLength(100)
+        //        .IsUnicode(false)
+        //        .HasColumnName("qualification");
+        //    entity.Property(e => e.Radius).HasColumnName("radius");
+        //    entity.Property(e => e.Status)
+        //        .HasMaxLength(20)
+        //        .IsUnicode(false)
+        //        .HasColumnName("status");
+        //    entity.Property(e => e.TeachingMode)
+        //        .HasMaxLength(20)
+        //        .IsUnicode(false)
+        //        .HasColumnName("teaching_mode");
+        //    entity.Property(e => e.UserId).HasColumnName("user_id");
+
+        //    entity.HasOne(d => d.User).WithMany(p => p.Tutors)
+        //        .HasForeignKey(d => d.UserId)
+        //        .HasConstraintName("FK__Tutor__user_id__4E88ABD4");
+        //});
         modelBuilder.Entity<Tutor>(entity =>
         {
             entity.HasKey(e => e.TutorId).HasName("PK__Tutor__50DE5D0142BF8F72");
@@ -1134,6 +1168,12 @@ public partial class HouseofTutorContext : DbContext
                 .IsUnicode(false)
                 .HasColumnName("teaching_mode");
             entity.Property(e => e.UserId).HasColumnName("user_id");
+
+            // Extended Teaching Radius (existing Tutor table, two new columns)
+            entity.Property(e => e.TeachOutsideRadius)
+                .HasColumnName("teach_outside_radius");
+            entity.Property(e => e.MaximumExtendedRadius)
+                .HasColumnName("maximum_extended_radius");
 
             entity.HasOne(d => d.User).WithMany(p => p.Tutors)
                 .HasForeignKey(d => d.UserId)

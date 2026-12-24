@@ -179,6 +179,31 @@ public sealed class CourseLeaveService
                     throw new CourseLeaveException(409, "The Tutor's hourly rate is missing. No leave changes were saved.");
 
                 hourlyRate = rate.HourlyRate;
+
+                // EXTENDED TEACHING RADIUS: the settlement uses the same
+                // server-side fee rule as the search screen and the
+                // mark-course-done fee. When the Visiting tutor enabled
+                // "I Also Teach Outside My Radius" and this student's stored
+                // location is outside the normal radius but within the
+                // extended radius, the agreed DOUBLE hourly rate is charged.
+                // Inside the normal radius: normal rate.
+                var assignedTutor = await _db.Tutors
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(
+                        t => t.TutorId == assignedTutorId.Value,
+                        cancellationToken);
+
+                if (assignedTutor != null && assignedTutor.TeachOutsideRadius)
+                {
+                    var radiusMatch = ExtendedRadiusPolicy.EvaluateMatch(
+                        assignedTutor,
+                        student.Latitude,
+                        student.Longitude);
+
+                    hourlyRate = ExtendedRadiusPolicy.ApplyFeeMultiplier(
+                        hourlyRate,
+                        radiusMatch);
+                }
             }
 
             // Store money to cents. The basis is only completed request rows;

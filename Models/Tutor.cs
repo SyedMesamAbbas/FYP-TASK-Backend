@@ -25,6 +25,15 @@ public partial class Tutor
 
     public string? TeachingMode { get; set; }
 
+    // --- Extended Teaching Radius (Visiting tutors only) ---
+    // TeachOutsideRadius: tutor agrees to teach students outside the normal
+    // radius; those students pay double the normal fee.
+    // MaximumExtendedRadius: extended radius in KM (always greater than
+    // Radius when TeachOutsideRadius is true).
+    public bool TeachOutsideRadius { get; set; }
+
+    public double? MaximumExtendedRadius { get; set; }
+
     public virtual ICollection<Feedback> Feedbacks { get; set; } = new List<Feedback>();
 
     public virtual ICollection<StudentFavouriteTutor> FavouritedByStudents { get; set; } = new List<StudentFavouriteTutor>();

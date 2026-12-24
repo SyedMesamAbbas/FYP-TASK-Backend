@@ -632,6 +632,51 @@ namespace HouseofTutorAPI.Controllers
                                 message = "Radius must be greater than 0 for Visiting tutors."
                             });
                         }
+
+                        if (dto.radius.Value > ExtendedRadiusPolicy.MaxAllowedRadiusKm)
+                        {
+                            return BadRequest(new
+                            {
+                                message = "Radius cannot exceed " +
+                                    $"{(int)ExtendedRadiusPolicy.MaxAllowedRadiusKm} KM."
+                            });
+                        }
+
+                        // EXTENDED TEACHING RADIUS (optional, Visiting only)
+                        // "I Also Teach Outside My Radius": requires a
+                        // "Maximum Extended Radius (KM)" greater than the
+                        // normal radius. Students outside the normal radius but
+                        // within it are charged double fee.
+                        if (dto.teachOutsideRadius == true)
+                        {
+                            if (!dto.maximumExtendedRadius.HasValue)
+                            {
+                                return BadRequest(new
+                                {
+                                    message = "Maximum Extended Radius (KM) is required when I Also Teach Outside My Radius is enabled."
+                                });
+                            }
+
+                            if (double.IsNaN(dto.maximumExtendedRadius.Value) ||
+                                double.IsInfinity(dto.maximumExtendedRadius.Value) ||
+                                dto.maximumExtendedRadius.Value <= (double)dto.radius.Value)
+                            {
+                                return BadRequest(new
+                                {
+                                    message = "Maximum Extended Radius must be greater than your normal radius."
+                                });
+                            }
+
+                            if (dto.maximumExtendedRadius.Value >
+                                ExtendedRadiusPolicy.MaxAllowedRadiusKm)
+                            {
+                                return BadRequest(new
+                                {
+                                    message = "Maximum Extended Radius cannot exceed " +
+                                        $"{(int)ExtendedRadiusPolicy.MaxAllowedRadiusKm} KM."
+                                });
+                            }
+                        }
                     }
                     else if (teachingMode.Equals(
                                  "Non-Visiting",
@@ -750,7 +795,20 @@ namespace HouseofTutorAPI.Controllers
                         Longitude = null,
 
                         Status = "Pending",
-                        TeachingMode = normalizedTeachingMode
+                        TeachingMode = normalizedTeachingMode,
+
+                        // Extended Teaching Radius - Visiting tutors only.
+                        // Non-Visiting tutors are always stored with the
+                        // option off and no extended radius.
+                        TeachOutsideRadius =
+                            normalizedTeachingMode == "Visiting" &&
+                            dto.teachOutsideRadius == true,
+
+                        MaximumExtendedRadius =
+                            normalizedTeachingMode == "Visiting" &&
+                            dto.teachOutsideRadius == true
+                                ? Math.Round(dto.maximumExtendedRadius!.Value, 2)
+                                : (double?)null
                     };
 
                     db.Tutors.Add(tutor);
@@ -1401,6 +1459,12 @@ namespace HouseofTutorAPI.Controllers
         public string? qualification { get; set; }
         public int? experience { get; set; }
         public int? radius { get; set; }
+
+        // Extended Teaching Radius (optional, Visiting tutors only).
+        // Legacy clients that omit them register with the option OFF.
+        public bool? teachOutsideRadius { get; set; }
+        public double? maximumExtendedRadius { get; set; }
+
         public string? location { get; set; }
         public string? FatherCNIC { get; set; }
         // Student:
