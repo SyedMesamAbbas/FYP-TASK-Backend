@@ -42,6 +42,40 @@ public static class AttendanceRules
             : null;
     }
 
+    /// <summary>
+    /// The logged-in tutor if approved, whatever their teaching mode. Individual
+    /// (one-to-one) attendance is available to Visiting and Non-Visiting tutors;
+    /// group attendance stays Non-Visiting only.
+    /// </summary>
+    public static async Task<Tutor?> ApprovedTutor(this HouseofTutorContext db, ClaimsPrincipal user)
+    {
+        var userId = user.UserId();
+        if (userId == null) return null;
+        var tutor = await db.Tutors.FirstOrDefaultAsync(t => t.UserId == userId);
+        return tutor != null && tutor.Status == "Approved" ? tutor : null;
+    }
+
+    // ------------------------------------------------------------------
+    // Student verification of a submitted attendance record
+    // Kept separate from the attendance status (Present/Absent/Late/Excused).
+    // ------------------------------------------------------------------
+
+    public static readonly string[] VerificationStatuses = { "Pending", "Accepted", "Rejected" };
+
+    public static string NormalizeVerification(string? status) =>
+        VerificationStatuses.FirstOrDefault(s => s.Equals(status?.Trim(), StringComparison.OrdinalIgnoreCase))
+        ?? "Pending";
+
+    public static bool IsVerified(string? status) =>
+        NormalizeVerification(status) is "Accepted" or "Rejected";
+
+    /// <summary>
+    /// Characters the schema allows for a rejection reason. 5 is the shortest note
+    /// that explains anything; 500 matches the column width.
+    /// </summary>
+    public const int RejectionReasonMinLength = 5;
+    public const int RejectionReasonMaxLength = 500;
+
     private static string Digits(string? cnic) => (cnic ?? "").Replace("-", "").Trim();
 
     /// <summary>

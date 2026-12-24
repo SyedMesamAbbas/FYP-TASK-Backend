@@ -74,7 +74,20 @@ public static class AttendanceReports
             join c in db.GroupClasses on a.GroupClassId equals c.GroupClassId
             where a.StudentId == studentId && c.StudyGroupId == studyGroupId && c.Status == "Completed"
             orderby c.ClassDate descending, c.StartTime descending
-            select new { c.GroupClassId, c.ClassDate, c.StartTime, c.EndTime, a.AttendanceStatus })
+            select new
+            {
+                c.GroupClassId,
+                a.AttendanceId,
+                c.ClassDate,
+                c.StartTime,
+                c.EndTime,
+                a.AttendanceStatus,
+                // Student verification of the tutor's submission.
+                a.VerificationStatus,
+                a.RejectionReason,
+                a.SubmittedDate,
+                a.VerifiedDate
+            })
             .ToListAsync();
 
         if (classes.Count == 0 && !await db.StudyGroupMembers.AnyAsync(m =>
@@ -108,10 +121,15 @@ public static class AttendanceReports
             Classes = classes.Select(c => new
             {
                 c.GroupClassId,
+                c.AttendanceId,
                 c.ClassDate,
                 c.StartTime,
                 c.EndTime,
                 c.AttendanceStatus,
+                VerificationStatus = AttendanceRules.NormalizeVerification(c.VerificationStatus),
+                c.RejectionReason,
+                c.SubmittedDate,
+                c.VerifiedDate,
                 Topics = classTopics.Where(t => t.GroupClassId == c.GroupClassId)
                     .Select(t => new { t.TopicId, TopicName = names[t.TopicId] })
             }),

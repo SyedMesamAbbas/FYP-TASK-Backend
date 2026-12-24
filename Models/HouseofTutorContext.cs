@@ -119,6 +119,9 @@ public partial class HouseofTutorContext : DbContext
     public virtual DbSet<AssessmentSubmissionFile> AssessmentSubmissionFiles { get; set; } = null!;
     public virtual DbSet<AssessmentMarkCorrection> AssessmentMarkCorrections { get; set; } = null!;
     public virtual DbSet<AcademicSetting> AcademicSettings { get; set; } = null!;
+    public virtual DbSet<IndividualClassAttendance> IndividualClassAttendances { get; set; } = null!;
+
+    public virtual DbSet<IndividualClassTopic> IndividualClassTopics { get; set; } = null!;
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) { }
 
@@ -2017,6 +2020,86 @@ public partial class HouseofTutorContext : DbContext
             e.Property(x => x.RetakePolicy).HasColumnName("retake_policy").HasMaxLength(10).IsUnicode(false);
             e.Property(x => x.UpdatedByUserId).HasColumnName("updated_by_user_id");
             e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("datetime2(0)");
+        });
+
+        modelBuilder.Entity<IndividualClassAttendance>(entity =>
+        {
+            entity.HasKey(e => e.IndividualAttendanceId);
+            entity.ToTable("Individual_Class_Attendance");
+
+            entity.Property(e => e.IndividualAttendanceId).HasColumnName("individual_attendance_id");
+            entity.Property(e => e.RequestId).HasColumnName("request_id");
+            entity.Property(e => e.TutorId).HasColumnName("tutor_id");
+            entity.Property(e => e.StudentId).HasColumnName("student_id");
+            entity.Property(e => e.CourseId).HasColumnName("course_id");
+            entity.Property(e => e.ClassDate).HasColumnName("class_date");
+            entity.Property(e => e.StartTime).HasColumnName("start_time");
+            entity.Property(e => e.EndTime).HasColumnName("end_time");
+            entity.Property(e => e.AttendanceStatus).HasMaxLength(20).IsUnicode(false)
+                .HasColumnName("attendance_status");
+            entity.Property(e => e.VerificationStatus).HasMaxLength(20).IsUnicode(false)
+                .HasColumnName("verification_status");
+            entity.Property(e => e.RejectionReason).HasMaxLength(500).IsUnicode(false)
+                .HasColumnName("rejection_reason");
+            entity.Property(e => e.Remarks).HasMaxLength(300).IsUnicode(false)
+                .HasColumnName("remarks");
+            entity.Property(e => e.MarkedByTutorId).HasColumnName("marked_by_tutor_id");
+            entity.Property(e => e.SubmittedDate).HasColumnType("datetime").HasColumnName("submitted_date");
+            entity.Property(e => e.VerifiedDate).HasColumnType("datetime").HasColumnName("verified_date");
+            entity.Property(e => e.UpdatedDate).HasColumnType("datetime").HasColumnName("updated_date");
+
+            // One class (Request row) can only ever have one attendance record.
+            entity.HasIndex(e => e.RequestId).IsUnique();
+            entity.HasIndex(e => new { e.StudentId, e.ClassDate });
+            entity.HasIndex(e => new { e.TutorId, e.ClassDate });
+            entity.HasIndex(e => e.VerificationStatus);
+
+            // Matches the SQL script: deleting the Request row removes its attendance.
+            entity.HasOne(e => e.Request)
+                .WithMany()
+                .HasForeignKey(e => e.RequestId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasMany(e => e.Topics)
+                .WithOne(t => t.Attendance)
+                .HasForeignKey(t => t.IndividualAttendanceId);
+        });
+
+        // ------------------------------------------------------------------
+        // Individual_Class_Topic : topics covered in that class
+        // ------------------------------------------------------------------
+        modelBuilder.Entity<IndividualClassTopic>(entity =>
+        {
+            entity.HasKey(e => e.IndividualClassTopicId);
+            entity.ToTable("Individual_Class_Topic");
+
+            entity.Property(e => e.IndividualClassTopicId).HasColumnName("individual_class_topic_id");
+            entity.Property(e => e.IndividualAttendanceId).HasColumnName("individual_attendance_id");
+            entity.Property(e => e.TopicId).HasColumnName("topic_id");
+            entity.Property(e => e.CreatedDate).HasDefaultValueSql("(getdate())")
+                .HasColumnType("datetime").HasColumnName("created_date");
+
+            entity.HasIndex(e => new { e.IndividualAttendanceId, e.TopicId }).IsUnique();
+
+            entity.HasOne(e => e.Topic)
+                .WithMany()
+                .HasForeignKey(e => e.TopicId)
+                .OnDelete(DeleteBehavior.ClientSetNull);
+        });
+
+        // ------------------------------------------------------------------
+        // New verification columns on the existing Group_Class_Attendance
+        // ------------------------------------------------------------------
+        modelBuilder.Entity<GroupClassAttendance>(entity =>
+        {
+            entity.Property(e => e.VerificationStatus).HasMaxLength(20).IsUnicode(false)
+                .HasColumnName("verification_status");
+            entity.Property(e => e.RejectionReason).HasMaxLength(500).IsUnicode(false)
+                .HasColumnName("rejection_reason");
+            entity.Property(e => e.SubmittedDate).HasColumnType("datetime").HasColumnName("submitted_date");
+            entity.Property(e => e.VerifiedDate).HasColumnType("datetime").HasColumnName("verified_date");
+
+            entity.HasIndex(e => e.VerificationStatus);
         });
 
         OnModelCreatingPartial(modelBuilder);

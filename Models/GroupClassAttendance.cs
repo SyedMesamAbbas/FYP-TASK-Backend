@@ -20,5 +20,22 @@ public partial class GroupClassAttendance
 
     public string? Remarks { get; set; }
 
+    // ------------------------------------------------------------------
+    // Student verification (separate from the attendance status above).
+    // Existing rows are backfilled to "Accepted" by the SQL script so old
+    // history keeps behaving exactly as before.
+    // ------------------------------------------------------------------
+
+    // Pending | Accepted | Rejected
+    public string? VerificationStatus { get; set; } = "Pending";
+
+    /// <summary>Reason the student gave when rejecting the submission.</summary>
+    public string? RejectionReason { get; set; }
+
+    /// <summary>When the tutor last submitted/updated this attendance row.</summary>
+    public DateTime? SubmittedDate { get; set; }
+
+    public DateTime? VerifiedDate { get; set; }
+
     public virtual GroupClass GroupClass { get; set; } = null!;
 }
