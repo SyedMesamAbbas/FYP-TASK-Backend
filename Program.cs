@@ -113,6 +113,7 @@ builder.Services.AddScoped<EarningsService>();
 builder.Services.AddScoped<AcademicReportBuilder>();
 builder.Services.AddScoped<AcademicNotifications>();
 builder.Services.AddSingleton<SubmissionStorage>();
+builder.Services.AddSingleton<ProtectedFiles>();
 builder.Services.AddHostedService<AcademicReminderService>();
 builder.Services.AddHostedService<UpcomingClassNotificationService>();
 builder.Services.AddHostedService<TutorRequestQueueService>();
@@ -121,7 +122,11 @@ builder.Services.AddHostedService<ClassReminderService>();
 // BUILD
 var app = builder.Build();
 
-app.UseStaticFiles();
+// wwwroot holds private uploads only: a file is served to a signed link from
+// GET /api/Files/link and to nobody else.
+app.UseWhen(
+    context => context.RequestServices.GetRequiredService<ProtectedFiles>().HasValidLink(context.Request),
+    files => files.UseStaticFiles());
 
 if (app.Environment.IsDevelopment())
 {

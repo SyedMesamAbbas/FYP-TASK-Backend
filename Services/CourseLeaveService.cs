@@ -144,10 +144,7 @@ public sealed class CourseLeaveService
 
             // A rescheduled request supersedes its parent. Do not count a
             // superseded row even if historical data left it marked Complete.
-            var supersededRequestIds = assignedRequests
-                .Where(r => r.ParentRequestId.HasValue)
-                .Select(r => r.ParentRequestId!.Value)
-                .ToHashSet();
+            var supersededRequestIds = EnrolmentFees.ReplacedClassIds(assignedRequests);
 
             var completedRequests = assignedRequests
                 .Where(r => IsStatus(r.Status, "Complete") &&
@@ -208,18 +205,20 @@ public sealed class CourseLeaveService
 
             // Store money to cents. The basis is only completed request rows;
             // requested/planned classes and future sessions are never billed.
+            // Approved late cancellations are charged on top.
             totalHours = decimal.Round(totalHours, 2, MidpointRounding.AwayFromZero);
+            var lateCancellationFee = await _db.LateCancellationFees(
+                assignedRequests.Select(r => r.RequestId), cancellationToken);
             var payableAmount = decimal.Round(
-                totalHours * hourlyRate,
+                totalHours * hourlyRate + lateCancellationFee,
                 2,
                 MidpointRounding.AwayFromZero);
 
-            var fee = await _db.StudentCourseFees
-                .SingleOrDefaultAsync(
-                    f => f.StudentId == group.StudentId &&
-                         f.TutorId == assignedTutorId.Value &&
-                         f.CourseId == group.CourseId,
-                    cancellationToken);
+            var fee = await _db.FindEnrolmentFee(
+                group.StudentId, assignedTutorId.Value, group.CourseId, group.RequestGroupId, cancellationToken);
+
+            if (fee?.FinalizedAt is not null)
+                throw new CourseLeaveException(409, "This course is already finalized and billed.");
 
             if (fee is null)
             {
@@ -238,11 +237,12 @@ public sealed class CourseLeaveService
             }
             else
             {
-                // The existing fee row is unique per Student/Tutor/Course.
-                // Update it to the final amount due; do not create Payment rows.
+                // A provisional fee (tutor replacement adjustment) becomes final.
                 fee.TotalFee = payableAmount;
                 fee.CreatedDate = DateTime.UtcNow;
             }
+            fee.RequestGroupId = group.RequestGroupId;
+            fee.FinalizedAt = DateTime.UtcNow;
 
             await _db.SaveChangesAsync(cancellationToken);
 
@@ -268,7 +268,11 @@ public sealed class CourseLeaveService
             // Completed class rows remain intact for history. All still-open
             // requests in this series (including queued alternative Tutors)
             // are cancelled, so the background queue and both calendars release.
-            var activeStatuses = new[] { "Pending", "Queued", "Accepted", "Searching" };
+            var activeStatuses = new[]
+            {
+                "Pending", "Queued", "Accepted", "Searching",
+                "RequestedByStudent", "RequestedByTutor"
+            };
             var cancelledClassCount = 0;
             foreach (var request in groupRequests)
             {
@@ -331,7 +335,9 @@ public sealed class CourseLeaveService
             return new CourseLeaveOutcome(
                 Success: true,
                 AlreadyProcessed: false,
-                Message: "Course left successfully. The payable fee includes completed classes only.",
+                Message: lateCancellationFee > 0
+                    ? "Course left successfully. The payable fee includes completed classes and approved late cancellation fees."
+                    : "Course left successfully. The payable fee includes completed classes only.",
                 RequestGroupId: group.RequestGroupId,
                 StudentId: group.StudentId,
                 TutorId: assignedTutorId.Value,

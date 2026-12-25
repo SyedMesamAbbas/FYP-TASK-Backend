@@ -135,11 +135,11 @@ namespace HouseofTutorAPI.Controllers
                     .ToList(),
 
                 rating = db.Feedbacks
-                    .Where(x => x.TutorId == tutor.TutorId)
+                    .Where(x => x.TutorId == tutor.TutorId && x.FeedbackBy == "Student")
                     .Average(x => (double?)x.Rating) ?? 0,
 
                 totalReviews = db.Feedbacks
-                    .Count(x => x.TutorId == tutor.TutorId)
+                    .Count(x => x.TutorId == tutor.TutorId && x.FeedbackBy == "Student")
             };
 
             return Ok(result);
@@ -426,7 +426,11 @@ namespace HouseofTutorAPI.Controllers
 
                         subjectName = r.Course.CourseTitle,
 
-                        classTime = r.RequestDate,
+                        classTime = r.Time,
+
+                        classDate = r.ClassDate,
+
+                        day = r.Day,
 
                         status = r.Status
                     })
@@ -1304,8 +1308,11 @@ namespace HouseofTutorAPI.Controllers
                             admin_set_max_hourly_rate = rate != null
                              ? rate.AdminSetMaxHourlyRate
                              : null,
-                            is_completed = tc.IsCompleted,
-                            completed_date = tc.CompletedDate
+                            is_completed = db.StudentCourseFees.Any(f => f.TutorId == tc.TutorId && f.CourseId == tc.CourseId &&
+                                f.FinalizedAt != null && (f.RequestGroup == null || f.RequestGroup.Status != "Left")),
+                            completed_date = db.StudentCourseFees.Where(f => f.TutorId == tc.TutorId && f.CourseId == tc.CourseId &&
+                                f.FinalizedAt != null && (f.RequestGroup == null || f.RequestGroup.Status != "Left"))
+                                .Max(f => f.FinalizedAt)
                         }
                     ).ToListAsync();
 
@@ -1335,10 +1342,16 @@ namespace HouseofTutorAPI.Controllers
             }
         }
 
+        private static string? RateProblem(decimal min, decimal max) =>
+            min <= 0 ? "The minimum hourly rate must be more than 0."
+            : max < min ? "The maximum hourly rate cannot be less than the minimum."
+            : null;
         [Authorize]
         [HttpPost("set-rate-by-qualification")]
         public async Task<IActionResult> SetRateByQualification(QualificationRateDTO dto)
         {
+            if (RateProblem(dto.MinHourlyRate, dto.MaxHourlyRate) is string problem)
+                return BadRequest(new { message = problem });
             var tutorRates = await
             (
                 from t in db.Tutors
@@ -1375,6 +1388,8 @@ namespace HouseofTutorAPI.Controllers
         [HttpPost("set-rate-by-experience")]
         public async Task<IActionResult> SetRateByExperience(ExperienceRateDTO dto)
         {
+            if (RateProblem(dto.MinHourlyRate, dto.MaxHourlyRate) is string problem)
+                return BadRequest(new { message = problem });
             var tutorRates = await
             (
                 from t in db.Tutors
@@ -1412,6 +1427,8 @@ namespace HouseofTutorAPI.Controllers
         [HttpPost("set-rate-by-students")]
         public async Task<IActionResult> SetRateByStudents(StudentCountRateDTO dto)
         {
+            if (RateProblem(dto.MinHourlyRate, dto.MaxHourlyRate) is string problem)
+                return BadRequest(new { message = problem });
             var tutorStudentCounts =
                 await db.Requests
                 .Where(x => x.Status == "Accepted")
@@ -1457,8 +1474,11 @@ namespace HouseofTutorAPI.Controllers
         [HttpPost("set-rate-by-rating")]
         public async Task<IActionResult> SetRateByRating(RatingRateDTO dto)
         {
+            if (RateProblem(dto.MinHourlyRate, dto.MaxHourlyRate) is string problem)
+                return BadRequest(new { message = problem });
             var tutorRatings =
                 await db.Feedbacks
+                .Where(x => x.FeedbackBy == "Student")
                 .GroupBy(x => x.TutorId)
                 .Select(x => new
                 {
@@ -1501,6 +1521,8 @@ namespace HouseofTutorAPI.Controllers
         [HttpPost("set-rate-by-tutor-course")]
         public async Task<IActionResult> SetRateByTutorCourse(TutorCourseRateDTO dto)
         {
+            if (RateProblem(dto.MinHourlyRate, dto.MaxHourlyRate) is string problem)
+                return BadRequest(new { message = problem });
             try
             {
                 var rate = await db.TutorCourseRates
@@ -1508,12 +1530,17 @@ namespace HouseofTutorAPI.Controllers
 
                 if (rate == null)
                 {
-                    // create it if it doesn't exist yet
+                    if (!await db.TutorCourses.AnyAsync(tc =>
+                            tc.TutorId == dto.TutorId && tc.CourseId == dto.CourseId))
+                        return BadRequest(new { message = "This tutor does not teach the course." });
+
+                    // Create it if it doesn't exist yet. It starts at the minimum:
+                    // a rate of 0 would make the tutor's classes free.
                     rate = new TutorCourseRate
                     {
                         TutorId = dto.TutorId,
                         CourseId = dto.CourseId,
-                        HourlyRate = 0
+                        HourlyRate = dto.MinHourlyRate
                     };
                     db.TutorCourseRates.Add(rate);
                 }

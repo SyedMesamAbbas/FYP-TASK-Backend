@@ -78,26 +78,21 @@ namespace HouseofTutorAPI.Controllers
             }
 
             // ====================================================
-            // REMOVE OLD SCHEDULES
-            // ====================================================
-            var oldSchedules = await db.Schedules
-                .Where(s => s.TutorId == tutor.TutorId)
-                .ToListAsync();
-
-            if (oldSchedules.Any())
-            {
-                db.Schedules.RemoveRange(oldSchedules);
-                await db.SaveChangesAsync();
-            }
-
-            // ====================================================
-            // VALIDATION
+            // VALIDATION (before anything is removed)
             // ====================================================
             if (dto.Slots == null || dto.Slots.Count == 0)
             {
                 return BadRequest(new
                 {
                     message = "Please select schedule slots"
+                });
+            }
+
+            if (dto.Slots.Any(s => string.IsNullOrWhiteSpace(s?.Day) || string.IsNullOrWhiteSpace(s?.Time)))
+            {
+                return BadRequest(new
+                {
+                    message = "Every slot needs a day and a time"
                 });
             }
 
@@ -113,6 +108,13 @@ namespace HouseofTutorAPI.Controllers
                     return BadRequest(new
                     {
                         message = "Start date and End date required"
+                    });
+                }
+                if (dto.StartDate > dto.EndDate)
+                {
+                    return BadRequest(new
+                    {
+                        message = "End date must be after the start date"
                     });
                 }
 
@@ -156,8 +158,14 @@ namespace HouseofTutorAPI.Controllers
             }
 
             // ====================================================
-            // SAVE NEW SCHEDULE
+            // REPLACE THE OLD SCHEDULE (one save, so all or nothing)
             // ====================================================
+            var oldSchedules = await db.Schedules
+                .Where(s => s.TutorId == tutor.TutorId)
+                .ToListAsync();
+
+            db.Schedules.RemoveRange(oldSchedules);
+
             await db.Schedules.AddRangeAsync(newSchedules);
 
             await db.SaveChangesAsync();
@@ -524,8 +532,10 @@ namespace HouseofTutorAPI.Controllers
         [HttpPut("accept-request/{id}")]
         public async Task<IActionResult> AcceptRequest(int id)
         {
+            // Serializable: two requests accepted at the same moment must not
+            // both pass the clash check below.
             using var transaction =
-                await db.Database.BeginTransactionAsync();
+                await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
 
             try
             {
@@ -928,6 +938,33 @@ namespace HouseofTutorAPI.Controllers
                         .OrderBy(s => s.Date)
                         .ThenBy(s => NormalizePlanTime(s.Time))
                         .ToList();
+                    // =================================================
+                    // STEP 7.1: NEITHER SIDE MAY ALREADY HAVE A CLASS
+                    // =================================================
+
+                    var planSessions = new List<ClassSession>();
+
+                    foreach (var session in sessions)
+                    {
+                        if (ClassRules.TryClassTime(session.Time, out var sessionStart, out var sessionEnd))
+                            planSessions.Add(new ClassSession(session.Date, sessionStart, sessionEnd));
+                    }
+
+                    var planClash = await db.FindClassClash(
+                        request.TutorId,
+                        new[] { request.StudentId.Value },
+                        planSessions,
+                        new[] { request.RequestId },
+                        request.StudyGroupId);
+
+                    if (planClash != null)
+                    {
+                        return Conflict(new
+                        {
+                            success = false,
+                            message = "This request cannot be accepted. " + planClash
+                        });
+                    }
 
                     // =================================================
                     // STEP 7.5: BOOK THE LT ROOM(S)
@@ -1213,6 +1250,25 @@ namespace HouseofTutorAPI.Controllers
                 // =====================================================
                 // LEGACY REQUEST WITHOUT COURSE PLAN
                 // =====================================================
+                if (request.ClassDate.HasValue &&
+                    ClassRules.TryClassTime(request.Time, out var legacyStart, out var legacyEnd))
+                {
+                    var legacyClash = await db.FindClassClash(
+                        request.TutorId,
+                        request.StudentId.HasValue ? new[] { request.StudentId.Value } : Array.Empty<int>(),
+                        new[] { new ClassSession(request.ClassDate.Value, legacyStart, legacyEnd) },
+                        new[] { request.RequestId },
+                        request.StudyGroupId);
+
+                    if (legacyClash != null)
+                    {
+                        return Conflict(new
+                        {
+                            success = false,
+                            message = "This request cannot be accepted. " + legacyClash
+                        });
+                    }
+                }
 
                 request.Status = "Accepted";
 
@@ -1292,6 +1348,7 @@ namespace HouseofTutorAPI.Controllers
 
             request!.Status = "Rejected";
             request.ResponseDeadline = null;
+            int? promotedRequestId = null;
 
             // Pass the request on to the next queued tutor
             if (request.RequestGroupId.HasValue)
@@ -1319,6 +1376,7 @@ namespace HouseofTutorAPI.Controllers
                         next.ResponseDeadline = now.AddMinutes(2);
 
                         group.CurrentRequestId = next.RequestId;
+                        promotedRequestId = next.RequestId;
                     }
                     else
                     {
@@ -1330,6 +1388,8 @@ namespace HouseofTutorAPI.Controllers
 
             await db.SaveChangesAsync();
             await _notificationService.TryNotifyRequestDecisionAsync(request.RequestId, accepted: false);
+            if (promotedRequestId.HasValue)
+                await _notificationService.TryNotifyNewTutorRequestAsync(promotedRequestId.Value);
 
             return Ok(new { message = "Request rejected" });
         }
@@ -2673,8 +2733,25 @@ namespace HouseofTutorAPI.Controllers
         {
             try
             {
-                // Debug Check
-                Console.WriteLine($"Student ID Received: {studentId}");
+                var userId = User.UserId();
+
+                // Only a tutor who has, or was asked for, a class with this student.
+                var relations = await db.Requests.AsNoTracking()
+                    .Where(r => r.StudentId == studentId && r.Tutor != null && r.Tutor.UserId == userId)
+                    .Select(r => r.Status)
+                    .Distinct()
+                    .ToListAsync();
+
+                if (userId == null || relations.Count == 0)
+                {
+                    return StatusCode(403, new
+                    {
+                        message = "You can only view students who have a class or request with you."
+                    });
+                }
+
+                bool teachesStudent = relations.Any(x =>
+                    x is "Accepted" or "Complete" or "Rescheduled" or "RequestedByStudent" or "RequestedByTutor");
 
                 var studentData = await db.Students
                     .Include(s => s.User)
@@ -2687,7 +2764,8 @@ namespace HouseofTutorAPI.Controllers
 
                         email = s.User.Email,
 
-                        cnic = s.User.Cnic,
+                        // Not shown while the request is only pending.
+                        cnic = teachesStudent ? s.User.Cnic : null,
 
                         phone = s.User.Phone,
 
@@ -3365,6 +3443,8 @@ namespace HouseofTutorAPI.Controllers
                         message = "Original class not found."
                     });
                 }
+                if (!await db.IsOwnTutorClass(User, request))
+                    return StatusCode(403, new { message = "This class does not belong to you." });
 
                 if (!request.ClassDate.HasValue)
                 {
@@ -3468,17 +3548,6 @@ namespace HouseofTutorAPI.Controllers
             if (!tutorSchedules.Any() || !studentSchedules.Any())
                 return new List<AvailableSlotDto>();
 
-            // ACCEPTED CLASSES (exclude the original request itself)
-            var bookedRequests = await db.Requests
-                .AsNoTracking()
-                .Where(x =>
-                    x.Status == "Accepted" &&
-                    x.RequestId != request.RequestId &&
-                    (
-                        x.TutorId == request.TutorId ||
-                        x.StudentId == request.StudentId
-                    ))
-                .ToListAsync();
 
             // COMMON WEEKDAY + TIME SLOTS
             var matchingSlots = new List<(string Day, string Time)>();
@@ -3572,11 +3641,8 @@ namespace HouseofTutorAPI.Controllers
                                 NormalizeTime(slot.Time)))
                         continue;
 
-                    // CHECK ACCEPTED CLASS CONFLICTS
-                    if (bookedRequests.Any(x =>
-                            x.ClassDate == currentDate &&
-                            NormalizeTime(x.Time) ==
-                                NormalizeTime(slot.Time)))
+                    // CHECK CLASHES (any overlapping class of either side)
+                    if (await db.RescheduleClash(request, currentDate, slot.Time) != null)
                         continue;
 
                     // PREVENT DUPLICATES
@@ -3624,6 +3690,8 @@ namespace HouseofTutorAPI.Controllers
                     {
                         message = "Original class not found."
                     });
+                if (!await db.IsOwnTutorClass(User, request))
+                    return StatusCode(403, new { message = "This class does not belong to you." });
 
                 if (!request.ClassDate.HasValue)
                     return BadRequest(new
@@ -3762,6 +3830,8 @@ namespace HouseofTutorAPI.Controllers
                     {
                         message = "Original class not found."
                     });
+                if (!await db.IsOwnTutorClass(User, request))
+                    return StatusCode(403, new { message = "This class does not belong to you." });
 
                 if (!request.ClassDate.HasValue)
                     return BadRequest(new
@@ -3882,29 +3952,12 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
-                // STEP 4: CHECK ACCEPTED CLASS CONFLICT
+                // STEP 4: CHECK CLASHES (any overlapping class of either side)
 
-                var bookedRequests = await db.Requests
-                    .AsNoTracking()
-                    .Where(x =>
-                        x.Status == "Accepted" &&
-                        x.RequestId != request.RequestId &&
-                        x.ClassDate == newDate &&
-                        (
-                            x.TutorId == request.TutorId ||
-                            x.StudentId == request.StudentId
-                        ))
-                    .ToListAsync();
+                var clash = await db.RescheduleClash(request, newDate, dto.Time);
 
-                if (bookedRequests.Any(x =>
-                        NormalizeTime(x.Time) ==
-                        NormalizeTime(dto.Time)))
-                {
-                    return BadRequest(new
-                    {
-                        message = "Selected slot is already booked."
-                    });
-                }
+                if (clash != null)
+                    return BadRequest(new { message = clash });
 
                 // STEP 5: CREATE THE REQUEST
 
@@ -3992,18 +4045,42 @@ namespace HouseofTutorAPI.Controllers
 
                 if (oldRequest == null)
                     return NotFound("Original class not found.");
+                if (!await db.IsOwnTutorClass(User, oldRequest))
+                    return StatusCode(403, new { message = "This class does not belong to you." });
 
                 if (!oldRequest.ClassDate.HasValue)
                     return BadRequest("Original class date is missing.");
 
-                // Only an accepted (upcoming) class can be rescheduled or
-                // pre-scheduled. Rescheduling a class that is already
+                // Only an accepted (upcoming) class can be rescheduled. A class
+                // the tutor cancelled can also get a new date while the course
+                // is still running. Rescheduling a class that is already
                 // "Complete" (held) or already superseded would create a
                 // duplicate class and inflate the total classes to hold.
-                if (oldRequest.Status != "Accepted")
+                bool wasCancelled = oldRequest.Status == "Cancelled";
+
+                if (oldRequest.Status != "Accepted" && !wasCancelled)
                 {
                     return BadRequest(
-                        "Only accepted (upcoming) classes can be rescheduled or pre-scheduled.");
+                        "Only accepted (upcoming) or cancelled classes can be rescheduled.");
+                }
+
+                if (wasCancelled)
+                {
+                    bool courseLeft = await db.RequestGroups.AnyAsync(g =>
+                        g.RequestGroupId == oldRequest.RequestGroupId &&
+                        g.Status == "Left");
+
+                    var enrolmentFee = await db.FindEnrolmentFee(
+                        oldRequest.StudentId ?? 0,
+                        oldRequest.TutorId ?? 0,
+                        oldRequest.CourseId ?? 0,
+                        oldRequest.RequestGroupId);
+
+                    if (courseLeft || enrolmentFee?.FinalizedAt != null)
+                    {
+                        return BadRequest(
+                            "This course is no longer running, so its cancelled classes cannot be rescheduled.");
+                    }
                 }
 
                 if (string.IsNullOrWhiteSpace(dto.Time) ||
@@ -4097,29 +4174,13 @@ namespace HouseofTutorAPI.Controllers
                 }
 
                 // ==========================================
-                // STEP 7: CHECK ACCEPTED CLASS CONFLICT
+                // STEP 7: CHECK CLASHES (any overlapping class of either side)
                 // ==========================================
 
-                var bookedRequests = await db.Requests
-                    .AsNoTracking()
-                    .Where(x =>
-                        x.Status == "Accepted" &&
-                        x.ClassDate == newDate &&
-                        (
-                            x.TutorId == oldRequest.TutorId ||
-                            x.StudentId == oldRequest.StudentId
-                        ))
-                    .ToListAsync();
+                var clash = await db.RescheduleClash(oldRequest, newDate, dto.Time);
 
-                bool slotBusy = bookedRequests.Any(x =>
-                    NormalizeTime(x.Time) == selectedTime
-                );
-
-                if (slotBusy)
-                {
-                    return BadRequest(
-                        "Selected slot is already booked.");
-                }
+                if (clash != null)
+                    return BadRequest(clash);
 
                 // ==========================================
                 // STEP 8: CHECK PENDING REQUEST
@@ -4184,7 +4245,10 @@ namespace HouseofTutorAPI.Controllers
                 // The original class is replaced by this new request.
                 // Mark it "Rescheduled" so it is no longer counted as a
                 // class to hold (prevents 16 -> 17 duplicate class bug).
-                oldRequest.Status = "Rescheduled";
+                // A cancelled class keeps its status until the student accepts,
+                // so a rejection does not bring it back as an active class.
+                if (!wasCancelled)
+                    oldRequest.Status = "Rescheduled";
 
                 db.Requests.Add(newRequest);
 
@@ -4244,6 +4308,8 @@ namespace HouseofTutorAPI.Controllers
 
                 if (oldRequest == null)
                     return NotFound("Original class not found.");
+                if (!await db.IsOwnTutorClass(User, oldRequest))
+                    return StatusCode(403, new { message = "This class does not belong to you." });
 
                 if (!oldRequest.ClassDate.HasValue)
                     return BadRequest("Original class date is missing.");
@@ -4355,29 +4421,13 @@ namespace HouseofTutorAPI.Controllers
                 }
 
                 // ==========================================
-                // STEP 7: CHECK ACCEPTED CLASS CONFLICT
+                // STEP 7: CHECK CLASHES (any overlapping class of either side)
                 // ==========================================
 
-                var bookedRequests = await db.Requests
-                    .AsNoTracking()
-                    .Where(x =>
-                        x.Status == "Accepted" &&
-                        x.ClassDate == newDate &&
-                        (
-                            x.TutorId == oldRequest.TutorId ||
-                            x.StudentId == oldRequest.StudentId
-                        ))
-                    .ToListAsync();
+                var clash = await db.RescheduleClash(oldRequest, newDate, dto.Time);
 
-                bool slotBusy = bookedRequests.Any(x =>
-                    NormalizeTime(x.Time) == selectedTime
-                );
-
-                if (slotBusy)
-                {
-                    return BadRequest(
-                        "Selected slot is already booked.");
-                }
+                if (clash != null)
+                    return BadRequest(clash);
 
                 // ==========================================
                 // STEP 8: CHECK DUPLICATE PENDING REQUEST
@@ -4543,6 +4593,14 @@ namespace HouseofTutorAPI.Controllers
                     {
                         success = false,
                         message = "Only accepted classes can be marked completed."
+                    });
+                }
+                if (request.ClassDate > PakistanTime.Today())
+                {
+                    return BadRequest(new
+                    {
+                        success = false,
+                        message = "A class can be marked completed on or after its date."
                     });
                 }
 
@@ -4727,6 +4785,23 @@ namespace HouseofTutorAPI.Controllers
                     {
                         success = false,
                         message = "Request not found"
+                    });
+                }
+                if (!await db.IsOwnTutorClass(User, request))
+                {
+                    return StatusCode(403, new
+                    {
+                        success = false,
+                        message = "This class does not belong to you."
+                    });
+                }
+
+                if (request.Status != "Accepted")
+                {
+                    return Conflict(new
+                    {
+                        success = false,
+                        message = "Only an accepted class can be cancelled."
                     });
                 }
 
@@ -5078,10 +5153,39 @@ namespace HouseofTutorAPI.Controllers
                     r.TutorId == tutor.TutorId &&
                     r.CourseId == request.CourseId);
 
-                if (plan != null)
+                // One enrolment only. Without a plan (older data, or a tutor who
+                // was replaced) use the latest enrolment with this tutor.
+                int? enrolmentId = plan?.RequestGroupId
+                    ?? await classesQuery
+                        .Where(r => r.Status == "Accepted" || r.Status == "Complete")
+                        .MaxAsync(r => r.RequestGroupId);
+
+                if (enrolmentId != null)
                 {
                     classesQuery = classesQuery.Where(r =>
-                        r.RequestGroupId == plan.RequestGroupId);
+                        r.RequestGroupId == enrolmentId);
+                }
+
+                if (plan?.RequestGroup?.Status == "Left")
+                {
+                    return Conflict(new
+                    {
+                        message = "This course was left and its fee is already settled."
+                    });
+                }
+
+                var fee = await db.FindEnrolmentFee(
+                    request.StudentId,
+                    tutor.TutorId,
+                    request.CourseId,
+                    enrolmentId);
+
+                if (fee?.FinalizedAt != null)
+                {
+                    return Conflict(new
+                    {
+                        message = "This course is already finalized for this student."
+                    });
                 }
 
                 var classes = await classesQuery.ToListAsync();
@@ -5097,10 +5201,7 @@ namespace HouseofTutorAPI.Controllers
                 // A class row is superseded when another reschedule /
                 // preschedule request replaced it (ParentRequestId points
                 // to it). Superseded rows must not be counted again.
-                var supersededIds = classes
-                    .Where(c => c.ParentRequestId != null)
-                    .Select(c => c.ParentRequestId.Value)
-                    .ToHashSet();
+                var supersededIds = EnrolmentFees.ReplacedClassIds(classes);
 
                 // Only "live" class rows must be completed. Cancelled /
                 // Rejected / Expired / Rescheduled rows are not part of
@@ -5114,7 +5215,11 @@ namespace HouseofTutorAPI.Controllers
                         !supersededIds.Contains(c.RequestId))
                     .ToList();
 
-                if (!liveClasses.Any())
+                // Approved late cancellations are charged even if no class was held.
+                decimal lateCancellationFee =
+                    await db.LateCancellationFees(classes.Select(c => c.RequestId));
+
+                if (!liveClasses.Any() && lateCancellationFee == 0m)
                 {
                     return BadRequest(new
                     {
@@ -5163,63 +5268,18 @@ namespace HouseofTutorAPI.Controllers
                 foreach (var cls in liveClasses.Where(c =>
                     c.Status == "Complete"))
                 {
-                    if (string.IsNullOrWhiteSpace(cls.Time))
-                        continue;
-
-                    var parts = cls.Time.Split('-');
-
-                    if (parts.Length != 2)
-                        continue;
-
-                    string startText = parts[0].Trim();
-                    string endText = parts[1].Trim();
-
-                    // Detect AM/PM from ending time
-                    bool endHasPM = endText.EndsWith(
-                        "pm", StringComparison.OrdinalIgnoreCase);
-
-                    bool endHasAM = endText.EndsWith(
-                        "am", StringComparison.OrdinalIgnoreCase);
-
-                    bool startHasAMPM =
-                        startText.EndsWith("am", StringComparison.OrdinalIgnoreCase) ||
-                        startText.EndsWith("pm", StringComparison.OrdinalIgnoreCase);
-
-                    // If starting time has no AM/PM, inherit it from ending time.
-                    if (!startHasAMPM)
+                    if (!ClassRules.TryClassTime(cls.Time, out var classStart, out var classEnd))
                     {
-                        if (endHasPM)
-                            startText += " PM";
-                        else if (endHasAM)
-                            startText += " AM";
-                    }
-
-                    if (TimeOnly.TryParse(startText, out TimeOnly start) &&
-                        TimeOnly.TryParse(endText, out TimeOnly end))
-                    {
-                        decimal classHours =
-                            (decimal)(end - start).TotalHours;
-
-                        // Handle ranges such as 11:00-1:00 pm.
-                        if (classHours <= 0 && !startHasAMPM && endHasPM)
+                        // Skipping it would leave the class out of the bill.
+                        return Conflict(new
                         {
-                            string alternativeStart =
-                                parts[0].Trim() + " AM";
-
-                            if (TimeOnly.TryParse(
-                                alternativeStart, out TimeOnly morningStart))
-                            {
-                                classHours =
-                                    (decimal)(end - morningStart).TotalHours;
-                            }
-                        }
-
-                        // Handle overnight classes.
-                        if (classHours < 0)
-                            classHours += 24;
-
-                        totalHours += classHours;
+                            message =
+                                $"The class on {cls.ClassDate:dd MMM yyyy} has an unreadable time. " +
+                                "Correct it before finalizing the course."
+                        });
                     }
+
+                    totalHours += (decimal)(classEnd - classStart).TotalHours;
                 }
 
                 // =====================================================
@@ -5254,12 +5314,12 @@ namespace HouseofTutorAPI.Controllers
                         radiusMatch == RadiusMatchType.WithinExtendedRadius;
                 }
 
-                decimal totalFee = totalHours * effectiveHourlyRate;
+                decimal totalFee = EarningsCalculator.Money(
+                    totalHours * effectiveHourlyRate + lateCancellationFee);
 
-                // STEP 8: Save tutor course completion
-                tutorCourse.IsCompleted = true;
-
-                tutorCourse.CompletedDate = DateTime.Now;
+                // STEP 8: Completion is stored per student on the fee below.
+                // Tutor_Course is shared by all students of this tutor, so
+                // neither its completion flag nor its grade may be changed here.
 
                 // Free the LT room(s) held for this student's course. The
                 // recurring bookings were created when the plan was accepted.
@@ -5271,7 +5331,23 @@ namespace HouseofTutorAPI.Controllers
 
                 if (!string.IsNullOrWhiteSpace(request.Grade))
                 {
-                    tutorCourse.Grade =
+                    var studentCourse = await db.StudentCourses
+                        .FirstOrDefaultAsync(sc =>
+                            sc.StudentId == request.StudentId &&
+                            sc.CourseId == request.CourseId);
+
+                    if (studentCourse == null)
+                    {
+                        studentCourse = new StudentCourse
+                        {
+                            StudentId = request.StudentId,
+                            CourseId = request.CourseId
+                        };
+
+                        db.StudentCourses.Add(studentCourse);
+                    }
+
+                    studentCourse.Grade =
                         request.Grade.Trim().ToUpper();
                 }
 
@@ -5282,34 +5358,27 @@ namespace HouseofTutorAPI.Controllers
                     plan.Status = "Completed";
                 }
 
-                // STEP 9: Create or update student course fee
-                var fee = await db.StudentCourseFees
-                    .FirstOrDefaultAsync(f =>
-                        f.StudentId == request.StudentId &&
-                        f.TutorId == tutor.TutorId &&
-                        f.CourseId == request.CourseId);
-
+                // STEP 9: Create or update the fee of this enrolment. A fee that
+                // exists here is a provisional tutor replacement adjustment.
                 if (fee == null)
                 {
-                    db.StudentCourseFees.Add(new StudentCourseFee
+                    fee = new StudentCourseFee
                     {
                         StudentId = request.StudentId,
-
                         TutorId = tutor.TutorId,
-
                         CourseId = request.CourseId,
+                        FeeResponsibility = string.IsNullOrWhiteSpace(student.FeeResponsibility)
+                            ? "Parent"
+                            : student.FeeResponsibility
+                    };
 
-                        TotalFee = totalFee,
-
-                        CreatedDate = DateTime.Now
-                    });
+                    db.StudentCourseFees.Add(fee);
                 }
-                else
-                {
-                    fee.TotalFee = totalFee;
 
-                    fee.CreatedDate = DateTime.Now;
-                }
+                fee.RequestGroupId = enrolmentId;
+                fee.TotalFee = totalFee;
+                fee.CreatedDate = DateTime.Now;
+                fee.FinalizedAt = DateTime.Now;
 
                 await db.SaveChangesAsync();
 
@@ -5340,6 +5409,7 @@ namespace HouseofTutorAPI.Controllers
                     fee_multiplier = feeMultiplier,
 
                     extended_radius_applied = extendedRadiusApplied,
+                    late_cancellation_fee = lateCancellationFee,
 
                     totalFee = totalFee,
 
@@ -5376,7 +5446,9 @@ namespace HouseofTutorAPI.Controllers
                 if (tutor == null)
                     return NotFound(new { message = "Tutor not found" });
 
-                var data = await db.Requests
+                var completed = await db.CompletedEnrolments(tutorId: tutor.TutorId);
+
+                var rows = await db.Requests
                     .Where(r => r.TutorId == tutor.TutorId)
                     .GroupBy(r => new
                     {
@@ -5396,27 +5468,34 @@ namespace HouseofTutorAPI.Controllers
 
                         status = g.First().Status,
 
-                        is_completed = db.TutorCourses
-                            .Where(tc => tc.TutorId == tutor.TutorId &&
-                                         tc.CourseId == g.Key.CourseId)
-                            .Select(tc => tc.IsCompleted)
-                            .FirstOrDefault(),
-
-                        completed_date = db.TutorCourses
-                            .Where(tc => tc.TutorId == tutor.TutorId &&
-                                         tc.CourseId == g.Key.CourseId)
-                            .Select(tc => tc.CompletedDate)
-                            .FirstOrDefault(),
-
-                        grade = db.TutorCourses
-                            .Where(tc => tc.TutorId == tutor.TutorId &&
-                                         tc.CourseId == g.Key.CourseId)
-                            .Select(tc => tc.Grade)
+                        grade = db.StudentCourses
+                            .Where(sc => sc.StudentId == g.Key.StudentId &&
+                                         sc.CourseId == g.Key.CourseId)
+                            .Select(sc => sc.Grade)
                             .FirstOrDefault()
                     })
                     .OrderBy(x => x.student_name)
                     .ThenBy(x => x.course_name)
                     .ToListAsync();
+                var data = rows.Select(x =>
+                {
+                    bool isCompleted = completed.TryGetValue(
+                        (x.student_id ?? 0, tutor.TutorId, x.course_id ?? 0),
+                        out var completedDate);
+
+                    return new
+                    {
+                        x.request_id,
+                        x.student_id,
+                        x.student_name,
+                        x.course_id,
+                        x.course_name,
+                        x.status,
+                        is_completed = isCompleted,
+                        completed_date = completedDate,
+                        x.grade
+                    };
+                });
 
                 return Ok(data);
             }
@@ -5458,21 +5537,6 @@ namespace HouseofTutorAPI.Controllers
                     CourseId = r.CourseId.Value,
                     CourseName = r.Course.CourseTitle,
 
-                    IsCompleted =
-                        db.TutorCourses
-                        .Where(tc =>
-                            tc.TutorId == tutor.TutorId &&
-                            tc.CourseId == r.CourseId)
-                        .Select(tc => tc.IsCompleted)
-                        .FirstOrDefault(),
-
-                    CompletedDate =
-                        db.TutorCourses
-                        .Where(tc =>
-                            tc.TutorId == tutor.TutorId &&
-                            tc.CourseId == r.CourseId)
-                        .Select(tc => tc.CompletedDate)
-                        .FirstOrDefault(),
 
                     FeedbackGiven =
                         db.Feedbacks.Any(f =>
@@ -5483,6 +5547,15 @@ namespace HouseofTutorAPI.Controllers
                 })
                 .Distinct()
                 .ToListAsync();
+            var completed = await db.CompletedEnrolments(tutorId: tutor.TutorId);
+
+            foreach (var item in students)
+            {
+                item.IsCompleted = completed.TryGetValue(
+                    (item.StudentId, tutor.TutorId, item.CourseId),
+                    out var completedDate);
+                item.CompletedDate = completedDate;
+            }
 
             return Ok(students);
         }
@@ -5547,6 +5620,20 @@ namespace HouseofTutorAPI.Controllers
 
             if (tutor == null)
                 return NotFound();
+            if (request.Rating < 1 || request.Rating > 5)
+                return BadRequest(new { message = "Rating must be between 1 and 5." });
+
+            if (request.Comment?.Length > 255)
+                return BadRequest(new { message = "The comment can be at most 255 characters." });
+
+            bool taughtStudent = await db.Requests.AnyAsync(r =>
+                r.StudentId == request.StudentId &&
+                r.TutorId == tutor.TutorId &&
+                r.CourseId == request.CourseId &&
+                (r.Status == "Accepted" || r.Status == "Complete"));
+
+            if (!taughtStudent)
+                return BadRequest(new { message = "You can only rate students you teach in this course." });
 
             bool exists = await db.Feedbacks.AnyAsync(f =>
                 f.StudentId == request.StudentId &&
@@ -5714,10 +5801,30 @@ namespace HouseofTutorAPI.Controllers
                 {
                     message = "Request not found"
                 });
+            // The tutor may only answer requests that the student made.
+            if (request.Status != "RequestedByStudent")
+                return Conflict(new
+                {
+                    success = false,
+                    message = "This request is not waiting for your answer."
+                });
 
             var parent = await db.Requests
                 .FirstOrDefaultAsync(x =>
                     x.RequestId == request.ParentRequestId);
+
+            var clash = await db.RescheduleClash(
+                parent ?? request,
+                request.ClassDate ?? default,
+                request.Time,
+                request.RequestId);
+
+            if (clash != null)
+                return Conflict(new
+                {
+                    success = false,
+                    message = clash
+                });
 
             if (parent != null)
             {
@@ -5772,6 +5879,13 @@ namespace HouseofTutorAPI.Controllers
                 return NotFound(new
                 {
                     message = "Request not found"
+                });
+            // The tutor may only answer requests that the student made.
+            if (request.Status != "RequestedByStudent")
+                return Conflict(new
+                {
+                    success = false,
+                    message = "This request is not waiting for your answer."
                 });
 
             request.Status = "Rejected";

@@ -908,7 +908,9 @@ public partial class HouseofTutorContext : DbContext
 
             entity.ToTable("Student_Course_Fee");
 
-            entity.HasIndex(e => new { e.StudentId, e.TutorId, e.CourseId }, "UQ__Student___80B1FDBC799B4612").IsUnique();
+            entity.HasIndex(e => new { e.RequestGroupId, e.TutorId }, "UX_StudentCourseFee_Enrolment")
+                .IsUnique()
+                .HasFilter("([request_group_id] IS NOT NULL)");
 
             entity.Property(e => e.FeeId).HasColumnName("fee_id");
             entity.Property(e => e.CourseId).HasColumnName("course_id");
@@ -921,6 +923,10 @@ public partial class HouseofTutorContext : DbContext
                 .IsUnicode(false)
                 .HasDefaultValue("Parent")
                 .HasColumnName("fee_responsibility");
+            entity.Property(e => e.FinalizedAt)
+                .HasColumnType("datetime")
+                .HasColumnName("finalized_at");
+            entity.Property(e => e.RequestGroupId).HasColumnName("request_group_id");
             entity.Property(e => e.StudentId).HasColumnName("student_id");
             entity.Property(e => e.TotalFee)
                 .HasColumnType("decimal(10, 2)")
@@ -941,6 +947,10 @@ public partial class HouseofTutorContext : DbContext
                 .HasForeignKey(d => d.TutorId)
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("FK__Student_C__tutor__2180FB33");
+            entity.HasOne(d => d.RequestGroup).WithMany()
+                .HasForeignKey(d => d.RequestGroupId)
+                .OnDelete(DeleteBehavior.ClientSetNull)
+                .HasConstraintName("FK_StudentCourseFee_RequestGroup");
         });
 
         modelBuilder.Entity<StudentFriend>(entity =>
@@ -1713,7 +1723,7 @@ public partial class HouseofTutorContext : DbContext
         {
             entity.ToTable("Notification", table =>
             {
-                table.HasCheckConstraint("CK_Notification_Type", "[notification_type] IN ('NewTutorRequest','RequestAccepted','RequestRejected','UpcomingClassReminder','ClassRescheduled','PaymentRecorded','PaymentConfirmed','PaymentRejected','MakeupScheduled','MakeupCancelled','ClassCancellationRequested','ClassCancellationApproved','ClassCancellationRejected','AssessmentCreated','AssignmentPublished','AssignmentDeadline','AssignmentSubmitted','AssignmentReviewed','ResultPublished','AssessmentFailed','MarksCorrected','PerformanceBelowThreshold','MonthlyReportAvailable')");
+                table.HasCheckConstraint("CK_Notification_Type", "[notification_type] IN ('NewTutorRequest','RequestAccepted','RequestRejected','UpcomingClassReminder','ClassRescheduled','PaymentRecorded','PaymentConfirmed','PaymentRejected','MakeupScheduled','MakeupCancelled','ClassCancellationRequested','ClassCancellationApproved','ClassCancellationRejected','AssessmentCreated','AssignmentPublished','AssignmentDeadline','AssignmentSubmitted','AssignmentReviewed','ResultPublished','AssessmentFailed','MarksCorrected','PerformanceBelowThreshold','MonthlyReportAvailable','AttendanceSubmitted','AttendanceAccepted','AttendanceRejected','TutorReplacement')");
                 table.HasCheckConstraint("CK_Notification_ReadAt", "([is_read] = 0 AND [read_at] IS NULL) OR ([is_read] = 1 AND [read_at] IS NOT NULL)");
             });
             entity.HasKey(e => e.NotificationId).HasName("PK_Notification");

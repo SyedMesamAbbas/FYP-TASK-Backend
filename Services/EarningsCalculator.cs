@@ -50,37 +50,37 @@ public static class EarningsCalculator
         IReadOnlyCollection<PaymentRecord> payments,
         IReadOnlyCollection<RateRecord> rates)
     {
-        var superseded = classes.Where(c => c.ParentRequestId != null)
+        // A reschedule that was rejected or withdrawn did not replace the class.
+        var superseded = classes
+            .Where(c => c.ParentRequestId != null
+                        && !Is(c.Status, "Rejected") && !Is(c.Status, "Cancelled") && !Is(c.Status, "Expired"))
             .Select(c => c.ParentRequestId!.Value).ToHashSet();
         var completed = classes
             .Where(c => Is(c.Status, "Complete") && !superseded.Contains(c.RequestId))
             .ToLookup(c => new Key(c.TutorId, c.StudentId, c.CourseId));
-        var feeByKey = fees.ToDictionary(f => new Key(f.TutorId, f.StudentId, f.CourseId));
+        // One fee per enrolment, so a student who took the course twice has two.
+        var feesByKey = fees.ToLookup(f => new Key(f.TutorId, f.StudentId, f.CourseId));
         var paymentsByFee = payments.ToLookup(p => p.FeeId);
         var rateByKey = rates.GroupBy(r => (r.TutorId, r.CourseId))
             .ToDictionary(g => g.Key, g => g.First().HourlyRate);
 
         var ledger = new Ledger();
-        foreach (var key in completed.Select(g => g.Key).Union(feeByKey.Keys))
+        foreach (var key in completed.Select(g => g.Key).Union(feesByKey.Select(g => g.Key)))
         {
-            var all = completed[key].OrderBy(c => c.ClassDate).ThenBy(c => c.RequestId).ToList();
+            // Classes not on any fee yet. Each fee below takes its own out.
+            var open = completed[key].OrderBy(c => c.ClassDate).ThenBy(c => c.RequestId).ToList();
             var rate = rateByKey.GetValueOrDefault((key.TutorId, key.CourseId));
-            feeByKey.TryGetValue(key, out var fee);
-            var lines = new List<EarningLine>();
-            var billed = new List<ClassRecord>();
 
-            if (fee != null)
+            // Fees that name their enrolment first, so older ones cannot take their classes.
+            var keyFees = feesByKey[key].OrderBy(f => f.RequestGroupId == null).ThenBy(f => f.FeeId).ToList();
+            foreach (var fee in keyFees)
             {
-                // Classes held after the fee was written belong to a later series.
-                var cutoff = fee.CreatedDate is DateTime d ? DateOnly.FromDateTime(d).AddDays(1) : DateOnly.MaxValue;
-                billed = all.Where(c => c.ClassDate == null || c.ClassDate <= cutoff).ToList();
-                if (billed.Count == 0) billed = all.ToList();
-                if (billed.Count > 0)
-                {
-                    var group = billed[^1].RequestGroupId;
-                    billed = billed.Where(c => c.RequestGroupId == group).ToList();
-                }
+                var billed = fee.RequestGroupId != null
+                    ? open.Where(c => c.RequestGroupId == fee.RequestGroupId).ToList()
+                    : BilledByDate(open, fee);
+                open = open.Except(billed).ToList();
 
+                var lines = new List<EarningLine>();
                 if (billed.Count > 0)
                 {
                     var amounts = Split(fee.TotalFee, billed.Select(c => DurationMinutes(c.Time)).ToList());
@@ -101,19 +101,33 @@ public static class EarningsCalculator
                         ClassDate = fee.CreatedDate is DateTime fd ? DateOnly.FromDateTime(fd) : null
                     });
                 }
+
+                // Classes held but not billed yet share the payments of the latest fee.
+                if (fee == keyFees[^1]) lines.AddRange(Unbilled(open, fee.FeeId));
+                lines = lines.OrderBy(l => l.ClassDate).ThenBy(l => l.RequestId).ToList();
+                ledger.Lines.AddRange(lines);
+                Allocate(ledger, key, lines, paymentsByFee[fee.FeeId].ToList());
             }
 
-            var billedIds = billed.Select(c => c.RequestId).ToHashSet();
-            foreach (var c in all.Where(c => !billedIds.Contains(c.RequestId)))
-                lines.Add(Line(key, fee?.FeeId, c, Money(DurationMinutes(c.Time) / 60m * rate), false));
+            if (keyFees.Count == 0) ledger.Lines.AddRange(Unbilled(open, null));
 
-            lines = lines.OrderBy(l => l.ClassDate).ThenBy(l => l.RequestId).ToList();
-            ledger.Lines.AddRange(lines);
-            if (fee != null) Allocate(ledger, key, lines, paymentsByFee[fee.FeeId].ToList());
+            IEnumerable<EarningLine> Unbilled(List<ClassRecord> rows, int? feeId) => rows
+                .Select(c => Line(key, feeId, c, Money(DurationMinutes(c.Time) / 60m * rate), false));
         }
 
         foreach (var line in ledger.Lines.Where(l => l.Status == null!)) line.Status = Pending;
         return ledger;
+    }
+    /// <summary>Classes of a fee saved before fees named their enrolment.</summary>
+    private static List<ClassRecord> BilledByDate(List<ClassRecord> open, FeeRecord fee)
+    {
+        // Classes held after the fee was written belong to a later series.
+        var cutoff = fee.CreatedDate is DateTime d ? DateOnly.FromDateTime(d).AddDays(1) : DateOnly.MaxValue;
+        var billed = open.Where(c => c.ClassDate == null || c.ClassDate <= cutoff).ToList();
+        if (billed.Count == 0) billed = open.ToList();
+        if (billed.Count == 0) return billed;
+        var group = billed[^1].RequestGroupId;
+        return billed.Where(c => c.RequestGroupId == group).ToList();
     }
 
     private static void Allocate(Ledger ledger, Key key, List<EarningLine> lines, List<PaymentRecord> payments)
@@ -276,7 +290,8 @@ public static class EarningsCalculator
 public sealed record ClassRecord(int RequestId, int TutorId, int StudentId, int CourseId, int? RequestGroupId,
     DateOnly? ClassDate, string? Time, string? Status, int? ParentRequestId);
 
-public sealed record FeeRecord(int FeeId, int TutorId, int StudentId, int CourseId, decimal TotalFee, DateTime? CreatedDate);
+public sealed record FeeRecord(int FeeId, int TutorId, int StudentId, int CourseId, decimal TotalFee, DateTime? CreatedDate,
+    int? RequestGroupId = null);
 
 /// <summary>ReviewedDate is already converted to Pakistan time.</summary>
 public sealed record PaymentRecord(int PaymentId, int FeeId, decimal Amount, DateTime? PaymentDate,

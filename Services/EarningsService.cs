@@ -32,7 +32,7 @@ public sealed class EarningsService
         var classes = await requests.Select(r => new ClassRecord(r.RequestId, r.TutorId!.Value, r.StudentId!.Value,
             r.CourseId!.Value, r.RequestGroupId, r.ClassDate, r.Time, r.Status, r.ParentRequestId)).ToListAsync();
         var fees = await feeQuery.Select(f => new FeeRecord(f.FeeId, f.TutorId, f.StudentId, f.CourseId,
-            f.TotalFee, f.CreatedDate)).ToListAsync();
+            f.TotalFee, f.CreatedDate, f.RequestGroupId)).ToListAsync();
         var rates = await rateQuery.Select(r => new RateRecord(r.TutorId, r.CourseId, r.HourlyRate)).ToListAsync();
 
         var paymentRows = await (

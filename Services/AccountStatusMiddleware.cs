@@ -81,7 +81,9 @@ public sealed class AccountStatusMiddleware
     private static bool IsAnonymousAuthEndpoint(string method, PathString path) =>
         HttpMethods.IsPost(method) &&
         (string.Equals(path.Value, "/api/Auth/login", StringComparison.OrdinalIgnoreCase) ||
-         string.Equals(path.Value, "/api/Auth/register", StringComparison.OrdinalIgnoreCase));
+         string.Equals(path.Value, "/api/Auth/register", StringComparison.OrdinalIgnoreCase) ||
+         // Signup location: the endpoint itself requires a token for that user.
+         string.Equals(path.Value, "/api/Auth/update-location", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsRestoreSelfService(string method, PathString path)
     {

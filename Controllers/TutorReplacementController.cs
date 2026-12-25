@@ -138,10 +138,7 @@ public class TutorReplacementController : ControllerBase
         var classes = await query.ToListAsync();
 
         // Same superseded-row rule as CourseLeaveService / mark-course-done.
-        var supersededIds = classes
-            .Where(c => c.ParentRequestId != null)
-            .Select(c => c.ParentRequestId!.Value)
-            .ToHashSet();
+            var supersededIds = EnrolmentFees.ReplacedClassIds(classes);
 
         var live = classes
             .Where(c =>
@@ -185,23 +182,22 @@ public class TutorReplacementController : ControllerBase
     {
         if (!userId.HasValue || userId.Value <= 0) return;
 
-        await _notifications.CreateAsync(
-            userId.Value,
-            "TutorReplacement",
-            title,
-            message,
-            dedupeKey,
-            actionRoute: "/tutor-replacement",
-            actionId: actionIdOverride ?? replacementId);
+            // The replacement itself is already saved here, so a notification that
+            // cannot be stored must not be reported to the user as a failure.
+            await _notifications.TryCreateAsync(
+                userId.Value,
+                "TutorReplacement",
+                title,
+                message,
+                dedupeKey,
+                actionRoute: "/tutor-replacement",
+                actionId: actionIdOverride ?? replacementId);
     }
 
     private async Task NotifyStudentParentsAsync(
         int studentId, string title, string message, string dedupeKey, int replacementId)
     {
-        var parentUserIds = await db.ParentStudents
-            .Where(p => p.StudentId == studentId && p.Status == "Active")
-            .Select(p => p.ParentUserId)
-            .ToListAsync();
+            var parentUserIds = await db.ParentUserIds(studentId);
 
         foreach (var parentUserId in parentUserIds)
         {
@@ -500,34 +496,9 @@ public class TutorReplacementController : ControllerBase
         if (tutorId == currentTutorId)
             return (false, "The replacement tutor must be different from your current tutor.");
 
-        var tutor = await db.Tutors.AsNoTracking()
-            .FirstOrDefaultAsync(t => t.TutorId == tutorId);
-
-        if (tutor == null)
-            return (false, "Replacement tutor not found.");
-
-        // Rule 3: verified, approved and active profile.
-        bool userActive = await db.Users.AsNoTracking()
-            .AnyAsync(u => u.UserId == tutor.UserId && u.AccountStatus == "Active");
-
-        if ((tutor.Status != "Approved" && tutor.Status != "Active") || !userActive)
-            return (false, "The selected replacement tutor is not approved and active.");
-
-        // Rule 4: must teach the required subject.
-        bool teachesCourse = await db.TutorCourses.AsNoTracking()
-            .AnyAsync(tc => tc.TutorId == tutorId && tc.CourseId == courseId &&
-                            tc.GradeVerificationStatus != "Rejected");
-
-        if (!teachesCourse)
-            return (false, "The selected replacement tutor does not teach this subject.");
-
-        bool hasRate = await db.TutorCourseRates.AsNoTracking()
-            .AnyAsync(r => r.TutorId == tutorId && r.CourseId == courseId);
-
-        if (!hasRate)
-            return (false, "The selected replacement tutor has no approved fee for this subject.");
-
-        return (true, string.Empty);
+            // Rules 3 and 4: approved and active, teaches the subject, has a fee.
+            var problem = await db.TutorProblem(tutorId, courseId);
+            return problem == null ? (true, string.Empty) : (false, problem);
     }
 
     // ========================================================================
@@ -1504,6 +1475,23 @@ public class TutorReplacementController : ControllerBase
                     await SafeRollbackAsync(transaction);
                     return BadRequest(new { message = "This assignment request is no longer pending." });
                 }
+                // Reschedule requests nobody has answered yet belong to the
+                // previous tutor. They are withdrawn, so the original classes
+                // come back and are transferred with the rest.
+                var openChanges = await db.Requests
+                    .Where(r =>
+                        r.StudentId == txEntity.StudentId &&
+                        r.CourseId == txEntity.CourseId &&
+                        r.TutorId == txEntity.CurrentTutorId &&
+                        (r.Status == "RequestedByStudent" || r.Status == "RequestedByTutor"))
+                    .ToListAsync();
+
+                foreach (var change in openChanges)
+                {
+                    change.Status = "Cancelled";
+                    var original = await db.Requests.FindAsync(change.ParentRequestId);
+                    if (original?.Status == "Rescheduled") original.Status = "Accepted";
+                }
 
                 var classes = await LoadAssignmentClassesAsync(
                     txEntity.StudentId, txEntity.CourseId, txEntity.CurrentTutorId,
@@ -1513,6 +1501,25 @@ public class TutorReplacementController : ControllerBase
                 int completedClasses = classes.completed.Count;
                 int remainingClasses = Math.Max(0, totalClasses - completedClasses);
                 int transferred = 0;
+                // The new tutor must be free for every transferred class.
+                var transferSessions = new List<ClassSession>();
+                foreach (var cls in classes.future.Where(c => c.ClassDate.HasValue))
+                {
+                    if (ClassRules.TryClassTime(cls.Time, out var start, out var end))
+                        transferSessions.Add(new ClassSession(cls.ClassDate!.Value, start, end));
+                }
+
+                var clash = await db.FindClassClash(
+                    tutor.TutorId, Array.Empty<int>(), transferSessions);
+
+                if (clash != null)
+                {
+                    await SafeRollbackAsync(transaction);
+                    return Conflict(new
+                    {
+                        message = "You cannot take over these classes. " + clash
+                    });
+                }
 
                 // Transfer ONLY the future classes (Accepted/Pending, today
                 // or later). Completed classes and every historical row keep
@@ -1544,6 +1551,16 @@ public class TutorReplacementController : ControllerBase
                     cls.TutorId = tutor.TutorId;
                     transferred++;
                 }
+                // The LT room stays booked for these classes, under the new tutor.
+                var roomBookings = await db.LtRoomBookings
+                    .Where(b =>
+                        b.TutorId == txEntity.CurrentTutorId &&
+                        b.StudentId == txEntity.StudentId &&
+                        b.CourseId == txEntity.CourseId &&
+                        b.Status == "Booked")
+                    .ToListAsync();
+
+                roomBookings.ForEach(b => b.TutorId = tutor.TutorId);
 
                 // Keep the existing course plan consistent: the plan's
                 // approved tutor becomes the replacement tutor (history is
@@ -1808,11 +1825,20 @@ public class TutorReplacementController : ControllerBase
             // APPLY through the existing fee record (never a new charge path).
             decimal difference = entity.FeeDifference ?? 0m;
 
-            var fee = await db.StudentCourseFees
-                .FirstOrDefaultAsync(f =>
-                    f.StudentId == entity.StudentId &&
-                    f.TutorId == entity.AssignedTutorId &&
-                    f.CourseId == entity.CourseId);
+            // The fee of this enrolment only, not of an earlier one.
+            var fee = await db.FindEnrolmentFee(
+                entity.StudentId,
+                entity.AssignedTutorId ?? 0,
+                entity.CourseId,
+                entity.RequestGroupId);
+
+            if (fee?.FinalizedAt != null)
+            {
+                return Conflict(new
+                {
+                    message = "The course is already finalized at the new tutor's rate, so there is nothing to adjust. Reject this adjustment instead."
+                });
+            }
 
             if (fee == null)
             {
@@ -1830,6 +1856,7 @@ public class TutorReplacementController : ControllerBase
                     StudentId = entity.StudentId,
                     TutorId = entity.AssignedTutorId!.Value,
                     CourseId = entity.CourseId,
+                    RequestGroupId = entity.RequestGroupId,
                     TotalFee = Math.Max(0, difference),
                     CreatedDate = DateTime.Now,
                     FeeResponsibility = feeResponsibility
@@ -1939,13 +1966,7 @@ public class TutorReplacementController : ControllerBase
             if (!User.IsInRole("Parent"))
                 return Forbid();
 
-            bool linked = await db.ParentStudents.AsNoTracking()
-                .AnyAsync(p =>
-                    p.ParentUserId == userId &&
-                    p.StudentId == studentId &&
-                    p.Status == "Active");
-
-            if (!linked)
+            if (!(await db.ChildIds(userId)).Contains(studentId))
                 return Forbid();   // parents only access linked children (rule 17)
 
             var rows = await db.TutorReplacementRequests.AsNoTracking()

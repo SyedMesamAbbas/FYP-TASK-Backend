@@ -23,6 +23,8 @@ public sealed class NotificationService
     public Task TryNotifyPaymentConfirmedAsync(int paymentId, CancellationToken ct = default, string confirmedBy = "the tutor") => Safe(() => NotifyPaymentConfirmedAsync(paymentId, ct, confirmedBy));
     public Task TryNotifyEarningAddedAsync(int requestId, CancellationToken ct = default) => Safe(() => NotifyEarningAddedAsync(requestId, ct));
     public Task TryNotifyPaymentRejectedAsync(int paymentId, string? rejectionReason, CancellationToken ct = default) => Safe(() => NotifyPaymentRejectedAsync(paymentId, rejectionReason, ct));
+    public Task TryCreateAsync(int userId, string type, string title, string message, string dedupeKey, string? actionRoute = null, int? actionId = null) =>
+        Safe(() => CreateAsync(userId, type, title, message, dedupeKey, actionRoute: actionRoute, actionId: actionId));
 
     private async Task Safe(Func<Task> write)
     {
@@ -219,15 +221,9 @@ public sealed class NotificationService
             string.Equals(p.FeeResponsibility, "ByParent", StringComparison.OrdinalIgnoreCase);
         if (parentResponsible)
         {
-            if (!string.IsNullOrWhiteSpace(p.FatherCnic))
-                parentId = await _db.Users.AsNoTracking().Where(u => u.Role == "Parent" && u.Cnic == p.FatherCnic)
-                    .Select(u => (int?)u.UserId).FirstOrDefaultAsync(ct);
-
-            // Fallback: explicit Parent_Student link (used when CNIC is unavailable).
-            if (parentId == null && p.StudentId.HasValue)
-                parentId = await _db.ParentStudents.AsNoTracking()
-                    .Where(ps => ps.StudentId == p.StudentId && ps.Status == "Active")
-                    .Select(ps => (int?)ps.ParentUserId).FirstOrDefaultAsync(ct);
+            // Explicit link or father CNIC, with or without dashes.
+            if (p.StudentId is int studentId)
+                parentId = (await _db.ParentUserIds(studentId)).Select(id => (int?)id).FirstOrDefault();
         }
         return new PaymentRecipients(p.Amount ?? 0, p.StudentId, p.StudentUserId, p.TutorUserId, parentId);
     }

@@ -73,11 +73,14 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
+                // Linked children, or the same father CNIC with or without dashes.
+                var childIds = await db.ChildIds(userId);
+
                 var children = await (
                     from s in db.Students
                     join u in db.Users
                         on s.UserId equals u.UserId
-                    where s.FatherCnic == parent.Cnic
+                    where childIds.Contains(s.StudentId)
                      && s.FeeResponsibility != null
                   && s.FeeResponsibility.ToLower() == "byparent"
                     select new
@@ -330,7 +333,8 @@ namespace HouseofTutorAPI.Controllers
                         on r.CourseId equals c.CourseId
 
                     where r.StudentId == studentId
-                    // && r.Status == "Accepted"
+                          // Real assignments only, not tutors who were just asked.
+                          && (r.Status == "Accepted" || r.Status == "Complete")
 
                     select new
                     {
@@ -346,6 +350,7 @@ namespace HouseofTutorAPI.Controllers
 
                         CourseTitle = c.CourseTitle
                     })
+                    .Distinct()
                     .ToListAsync();
 
                 var result = tutors
@@ -439,7 +444,7 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("children-fee")]
-        public IActionResult GetChildrenFee()
+        public async Task<IActionResult> GetChildrenFee()
         {
             try
             {
@@ -459,9 +464,10 @@ namespace HouseofTutorAPI.Controllers
                 }
 
                 // Get all children of this parent
+                var childIds = await db.ChildIds(userId);
                 var children = db.Students
                     .Include(s => s.User)
-                    .Where(s => s.FatherCnic == parent.Cnic && s.FeeResponsibility == "ByParent")
+                    .Where(s => childIds.Contains(s.StudentId) && s.FeeResponsibility == "ByParent")
                     .ToList();
 
                 if (!children.Any())
@@ -1003,24 +1009,7 @@ namespace HouseofTutorAPI.Controllers
                 if (parent == null)
                     return Unauthorized("Parent not found.");
 
-                var childIds = new List<int>();
-
-                if (!string.IsNullOrWhiteSpace(parent.Cnic))
-                {
-                    childIds.AddRange(
-                        db.Students
-                            .Where(s => s.FatherCnic == parent.Cnic)
-                            .Select(s => s.StudentId));
-                }
-
-                childIds.AddRange(
-                    db.ParentStudents
-                        .Where(ps =>
-                            ps.ParentUserId == userId &&
-                            ps.Status == "Active")
-                        .Select(ps => ps.StudentId));
-
-                childIds = childIds.Distinct().ToList();
+                var childIds = await db.ChildIds(userId);
 
 
                 // =====================================================

@@ -24,12 +24,14 @@ namespace HouseofTutorAPI.Controllers
         private readonly HouseofTutorContext db;
         private readonly GeoService _geoService;
         private readonly IConfiguration _configuration;
+        private readonly ProtectedFiles _tokens;
 
-        public AuthController(HouseofTutorContext _db, IConfiguration configuration, GeoService geoService)
+        public AuthController(HouseofTutorContext _db, IConfiguration configuration, GeoService geoService, ProtectedFiles tokens)
         {
             db = _db;
             _configuration = configuration;
             _geoService = geoService;
+            _tokens = tokens;
         }
 
         //[HttpPost("register")]
@@ -831,6 +833,9 @@ namespace HouseofTutorAPI.Controllers
                     message = "User registered successfully.",
                     userId = user.UserId,
                     role = role,
+                    // The user is not signed in yet: this allows only saving
+                    // their own location on the next screen, for one hour.
+                    locationToken = _tokens.SignupToken(user.UserId),
 
                     feeResponsibility =
                         role == "Student" ? dto.feeResponsibility : null,
@@ -1324,7 +1329,9 @@ namespace HouseofTutorAPI.Controllers
             });
         }
 
-        [Authorize]
+        // Signed-in users update their own location. Right after registration
+        // the token returned by register identifies the user instead.
+        [AllowAnonymous]
         [HttpPost("update-location")]
         public async Task<IActionResult> UpdateLocation([FromBody] UpdateLocationDTO dto)
         {
@@ -1336,9 +1343,18 @@ namespace HouseofTutorAPI.Controllers
                 if (dto.Latitude == 0 || dto.Longitude == 0)
                     return BadRequest(new { message = "Invalid coordinates" });
 
-                var user = await db.Users.FindAsync(dto.UserId);
+                int? userId = string.IsNullOrEmpty(dto.LocationToken)
+                    ? User.UserId()
+                    : _tokens.SignupUser(dto.LocationToken);
+
+                if (userId == null)
+                    return Unauthorized(new { message = "Please sign in to save your location." });
+
+                var user = await db.Users.FindAsync(userId.Value);
                 if (user == null)
                     return NotFound(new { message = "User not found" });
+                if (string.IsNullOrEmpty(dto.LocationToken) && user.AccountStatus != "Active")
+                    return StatusCode(403, new { message = "This account is not permitted to access the application." });
 
                 var address = await _geoService.GetAddressAsync(dto.Latitude, dto.Longitude);
 
@@ -1481,6 +1497,8 @@ namespace HouseofTutorAPI.Controllers
         public int UserId { get; set; }
         public double Latitude { get; set; }
         public double Longitude { get; set; }
+        // Returned by register; not needed when signed in.
+        public string? LocationToken { get; set; }
     }
 }
 

@@ -19,6 +19,14 @@ public partial class StudentCourseFee
 
     public string FeeResponsibility { get; set; } = null!;
 
+    /// <summary>The enrolment (Request_Group) this fee belongs to.</summary>
+    public int? RequestGroupId { get; set; }
+
+    /// <summary>When the course was finalized or left; null while the fee is provisional.</summary>
+    public DateTime? FinalizedAt { get; set; }
+
+    public virtual RequestGroup? RequestGroup { get; set; }
+
     public virtual Course Course { get; set; } = null!;
 
     public virtual ICollection<Payment> Payments { get; set; } = new List<Payment>();

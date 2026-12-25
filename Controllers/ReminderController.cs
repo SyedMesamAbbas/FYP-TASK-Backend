@@ -98,7 +98,8 @@ namespace HouseofTutorAPI.Controllers
             var reminder = await db.ClassReminders
                 .FirstOrDefaultAsync(r =>
                     r.RequestId == dto.RequestId &&
-                    r.RecipientRole == role);
+                    r.RecipientRole == role &&
+                    (role == "Tutor" ? r.TutorId == tutorId : r.StudentId == studentId));
 
             if (reminder == null)
             {
@@ -314,6 +315,17 @@ namespace HouseofTutorAPI.Controllers
                     message = "No reminders found for this class"
                 });
             }
+            // Only the student and tutor of the class, or an admin.
+            var classRequest = await db.Requests.AsNoTracking()
+                .FirstOrDefaultAsync(r => r.RequestId == requestId);
+
+            if (!User.IsInRole("Admin") &&
+                (classRequest == null ||
+                 (!await db.IsOwnStudentClass(User, classRequest) &&
+                  !await db.IsOwnTutorClass(User, classRequest))))
+            {
+                return StatusCode(403, new { message = "This class does not belong to you." });
+            }
 
             bool tutorAccepted = reminders.Any(r =>
                 r.RecipientRole == "Tutor" && r.IsAccepted);
@@ -349,6 +361,7 @@ namespace HouseofTutorAPI.Controllers
         //     it is inside the 15-minute window, and the exact
         //     skip reason (or "DUE").
         // ==========================================================
+        [Authorize(Roles = "Admin")] // lists the classes of every user
         [HttpGet("diagnostics")]
         public async Task<IActionResult> Diagnostics()
         {

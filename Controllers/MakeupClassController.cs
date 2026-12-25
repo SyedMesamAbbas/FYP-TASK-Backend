@@ -157,15 +157,10 @@ namespace HouseofTutorAPI.Controllers
                 if (topicIds.Any(id => missed.All(m => m.TopicId != id)))
                     return BadRequest(new { message = "Every selected topic must have been missed by at least one selected student." });
 
-                var clash = await db.ClassClash(tutor.TutorId, dto.ClassDate, dto.StartTime, dto.EndTime);
+                // One-to-one, group and make-up classes of the tutor and of every student.
+                var clash = await db.FindClassClash(tutor.TutorId, studentIds,
+                    new[] { new ClassSession(dto.ClassDate, dto.StartTime, dto.EndTime) });
                 if (clash != null) return Conflict(new { message = clash });
-
-                bool studentBusy = await db.MakeupClassStudents.AnyAsync(s =>
-                    studentIds.Contains(s.StudentId) && s.InvitationStatus != "Rejected"
-                    && s.MakeupClass.Status == "Scheduled" && s.MakeupClass.ClassDate == dto.ClassDate
-                    && s.MakeupClass.StartTime < dto.EndTime && dto.StartTime < s.MakeupClass.EndTime);
-                if (studentBusy)
-                    return Conflict(new { message = "A selected student already has a make-up class at this time." });
 
                 LtRoom? room = null;
                 if (dto.LtRoomId != null)
