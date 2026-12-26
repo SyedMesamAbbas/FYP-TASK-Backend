@@ -37,5 +37,15 @@ public partial class GroupClassAttendance
 
     public DateTime? VerifiedDate { get; set; }
 
+    /// <summary>The group fee this was billed in; see GroupBilling for the special values.</summary>
+    public int? GroupFeeId { get; set; }
+
+    /// <summary>Admin's final decision or correction of this record.</summary>
+    public int? AdminUserId { get; set; }
+
+    public string? AdminNote { get; set; }
+
+    public DateTime? AdminDate { get; set; }
+
     public virtual GroupClass GroupClass { get; set; } = null!;
 }

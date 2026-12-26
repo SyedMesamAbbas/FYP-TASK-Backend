@@ -28,6 +28,15 @@ public partial class GroupClass
 
     public string? Remarks { get; set; }
 
+    /// <summary>Present | Absent: whether the tutor held the class.</summary>
+    public string TutorStatus { get; set; } = "Present";
+
+    /// <summary>Price on the day attendance was first marked; null = not charged to the group.</summary>
+    public decimal? SessionPrice { get; set; }
+
+    /// <summary>The class was already paid in the group creator's course fee.</summary>
+    public bool ChargedIndividually { get; set; }
+
     public DateTime? CreatedDate { get; set; }
 
     public virtual StudyGroup StudyGroup { get; set; } = null!;

@@ -182,14 +182,19 @@ public sealed class NotificationService
     /// <summary>A completed class adds money to the tutor's pending balance.</summary>
     public async Task NotifyEarningAddedAsync(int requestId, CancellationToken ct = default)
     {
+        // A class shared by a study group is earned when the group ends.
+        var booked = await _db.Requests.AsNoTracking().Where(r => r.RequestId == requestId).ToListAsync(ct);
+        if ((await _db.ChargedToGroup(booked, ct)).Count > 0) return;
+        // Nothing is earned until the attendance allows it.
+        if ((await _db.FreeClassIds(new[] { requestId }, ct)).Count > 0) return;
+
         var data = await _db.Requests.AsNoTracking().Where(r => r.RequestId == requestId && r.Status == "Complete")
-            .Select(r => new { r.TutorId, r.CourseId, r.Time, TutorUserId = r.Tutor!.UserId, Course = r.Course!.CourseTitle })
+            .Select(r => new { r.TutorId, r.StudentId, r.CourseId, r.RequestGroupId, r.Time, TutorUserId = r.Tutor!.UserId, Course = r.Course!.CourseTitle })
             .FirstOrDefaultAsync(ct);
         if (data?.TutorUserId is not int userId) return;
-        var rate = await _db.TutorCourseRates.AsNoTracking()
-            .Where(r => r.TutorId == data.TutorId && r.CourseId == data.CourseId)
-            .Select(r => (decimal?)r.HourlyRate).FirstOrDefaultAsync(ct);
-        var amount = EarningsCalculator.Money(EarningsCalculator.DurationMinutes(data.Time) / 60m * (rate ?? 0));
+        var rate = data.TutorId is int tutorId
+            ? await _db.CourseRate(data.RequestGroupId, tutorId, data.StudentId, data.CourseId, ct) : null;
+        var amount = EarningsCalculator.Money(EarningsCalculator.DurationMinutes(data.Time) / 60m * (rate?.Charged ?? 0));
         if (amount <= 0) return;
         // The notification type CHECK constraint is reused to avoid a schema change.
         await CreateAsync(userId, "PaymentRecorded", "Added to pending balance",

@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Data;
 using System.Text.Json.Serialization;
 using HouseofTutorAPI.Models;
+using HouseofTutorAPI.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -45,7 +46,7 @@ public sealed class ComplaintController : ControllerBase
 
     /// <summary>Returns the Student's Tutors or Tutor's Students from accepted or historical classes.</summary>
     [HttpGet("eligible-people")]
-    [Authorize(Roles = "Student,Tutor")]
+    [Authorize(Roles = "Student,Tutor,Parent")]
     public async Task<IActionResult> GetEligiblePeople(CancellationToken cancellationToken)
     {
         var user = await GetCurrentUserAsync(cancellationToken);
@@ -117,6 +118,35 @@ public sealed class ComplaintController : ControllerBase
                 })
                 .ToListAsync(cancellationToken);
         }
+        else if (string.Equals(user.Role, "Parent", StringComparison.OrdinalIgnoreCase))
+        {
+            // The tutors of the parent's own children.
+            var childIds = await _db.ChildIds(user.UserId);
+
+            otherRole = "Tutor";
+            rows = await _db.Requests.AsNoTracking()
+                .Where(r => r.StudentId.HasValue &&
+                            childIds.Contains(r.StudentId.Value) &&
+                            r.Tutor != null &&
+                            r.Tutor.UserId.HasValue &&
+                            r.Tutor.User != null &&
+                            r.Status != null &&
+                            EligibleRequestStatuses.Contains(r.Status))
+                .Select(r => new EligibleRequestRow
+                {
+                    OtherUserId = r.Tutor!.UserId!.Value,
+                    OtherName = r.Tutor.User!.FullName ?? "Tutor",
+                    RequestId = r.RequestId,
+                    // The child's name tells classes of brothers and sisters apart.
+                    CourseName = (r.Course != null ? r.Course.CourseTitle : "Class")
+                                 + " (" + (r.Student!.User!.FullName ?? "Student") + ")",
+                    ClassDate = r.ClassDate,
+                    Day = r.Day,
+                    Time = r.Time,
+                    Status = r.Status
+                })
+                .ToListAsync(cancellationToken);
+        }
         else
         {
             return Forbid();
@@ -152,7 +182,7 @@ public sealed class ComplaintController : ControllerBase
 
     /// <summary>Creates a complaint against a party with an existing or historical class relationship.</summary>
     [HttpPost]
-    [Authorize(Roles = "Student,Tutor")]
+    [Authorize(Roles = "Student,Tutor,Parent")]
     public async Task<IActionResult> SubmitComplaint(
         [FromBody] CreateComplaintRequest request,
         CancellationToken cancellationToken)
@@ -162,7 +192,7 @@ public sealed class ComplaintController : ControllerBase
             return Unauthorized(new { success = false, message = "Invalid user token." });
 
         var complainantRole = NormalizeUserRole(user.Role);
-        if (complainantRole is not ("Student" or "Tutor"))
+        if (complainantRole is not ("Student" or "Tutor" or "Parent"))
             return Forbid();
 
         if (request is null)
@@ -190,18 +220,21 @@ public sealed class ComplaintController : ControllerBase
 
         var accused = await _db.Users.AsNoTracking()
             .SingleOrDefaultAsync(u => u.UserId == request.AccusedUserId, cancellationToken);
-        var expectedAccusedRole = complainantRole == "Student" ? "Tutor" : "Student";
+        var expectedAccusedRole = complainantRole == "Tutor" ? "Student" : "Tutor";
         if (accused is null || !string.Equals(accused.Role, expectedAccusedRole, StringComparison.OrdinalIgnoreCase))
             return BadRequest(new { success = false, message = $"The accused user must be an existing {expectedAccusedRole}." });
 
-        int? studentId;
+        // One student, or all children of a parent.
+        List<int> studentIds;
         int? tutorId;
-        if (complainantRole == "Student")
+        if (complainantRole is "Student" or "Parent")
         {
-            studentId = await _db.Students.AsNoTracking()
-                .Where(s => s.UserId == user.UserId)
-                .Select(s => (int?)s.StudentId)
-                .SingleOrDefaultAsync(cancellationToken);
+            studentIds = complainantRole == "Parent"
+                ? await _db.ChildIds(user.UserId)
+                : await _db.Students.AsNoTracking()
+                    .Where(s => s.UserId == user.UserId)
+                    .Select(s => s.StudentId)
+                    .ToListAsync(cancellationToken);
             tutorId = await _db.Tutors.AsNoTracking()
                 .Where(t => t.UserId == request.AccusedUserId)
                 .Select(t => (int?)t.TutorId)
@@ -213,17 +246,17 @@ public sealed class ComplaintController : ControllerBase
                 .Where(t => t.UserId == user.UserId)
                 .Select(t => (int?)t.TutorId)
                 .SingleOrDefaultAsync(cancellationToken);
-            studentId = await _db.Students.AsNoTracking()
+            studentIds = await _db.Students.AsNoTracking()
                 .Where(s => s.UserId == request.AccusedUserId)
-                .Select(s => (int?)s.StudentId)
-                .SingleOrDefaultAsync(cancellationToken);
+                .Select(s => s.StudentId)
+                .ToListAsync(cancellationToken);
         }
 
-        if (studentId is null || tutorId is null)
+        if (studentIds.Count == 0 || tutorId is null)
             return BadRequest(new { success = false, message = "The Student/Tutor profile could not be found." });
 
         var relatedRequests = _db.Requests.AsNoTracking()
-            .Where(r => r.StudentId == studentId.Value &&
+            .Where(r => r.StudentId != null && studentIds.Contains(r.StudentId.Value) &&
                         r.TutorId == tutorId.Value &&
                         r.Status != null &&
                         EligibleRequestStatuses.Contains(r.Status));
@@ -292,7 +325,7 @@ public sealed class ComplaintController : ControllerBase
     }
 
     [HttpGet("my")]
-    [Authorize(Roles = "Student,Tutor")]
+    [Authorize(Roles = "Student,Tutor,Parent")]
     public async Task<IActionResult> GetMyComplaints(CancellationToken cancellationToken)
     {
         var userId = GetUserId();
@@ -307,7 +340,7 @@ public sealed class ComplaintController : ControllerBase
     }
 
     [HttpGet("my/{id:int}")]
-    [Authorize(Roles = "Student,Tutor")]
+    [Authorize(Roles = "Student,Tutor,Parent")]
     public async Task<IActionResult> GetMyComplaintDetails(int id, CancellationToken cancellationToken)
     {
         var userId = GetUserId();
@@ -501,6 +534,7 @@ public sealed class ComplaintController : ControllerBase
     {
         if (string.Equals(role, "Student", StringComparison.OrdinalIgnoreCase)) return "Student";
         if (string.Equals(role, "Tutor", StringComparison.OrdinalIgnoreCase)) return "Tutor";
+        if (string.Equals(role, "Parent", StringComparison.OrdinalIgnoreCase)) return "Parent";
         if (string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase)) return "Admin";
         return null;
     }

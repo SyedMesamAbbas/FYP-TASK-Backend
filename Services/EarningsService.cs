@@ -29,10 +29,26 @@ public sealed class EarningsService
             rateQuery = rateQuery.Where(r => tutorIds.Contains(r.TutorId));
         }
 
+        // Classes shared by a study group are earned through the group fees.
+        var groupClassIds = await _db.ChargedToGroup(await requests.Select(r => new ClassRef(r.RequestId, r.TutorId,
+            r.StudentId, r.CourseId, r.StudyGroupId, r.ClassDate, r.Time)).ToListAsync());
+
         var classes = await requests.Select(r => new ClassRecord(r.RequestId, r.TutorId!.Value, r.StudentId!.Value,
             r.CourseId!.Value, r.RequestGroupId, r.ClassDate, r.Time, r.Status, r.ParentRequestId)).ToListAsync();
+        // Completed classes the attendance does not allow earn nothing.
+        var freeClassIds = await _db.FreeClassIds(
+            classes.Where(c => c.Status == "Complete").Select(c => c.RequestId).ToList());
+        classes.RemoveAll(c => groupClassIds.Contains(c.RequestId) || freeClassIds.Contains(c.RequestId));
+
+        // Classes that are not billed yet are estimated at the rate the student agreed to.
+        var agreed = (await _db.AgreedRates.AsNoTracking()
+                .Where(a => tutorIds == null || tutorIds.Contains(a.TutorId)).ToListAsync())
+            .ToDictionary(a => (a.RequestGroupId, a.TutorId), a => a.HourlyRate * (a.FeeMultiplier ?? 1m));
+        classes = classes.Select(c => c.RequestGroupId is int groupId
+                && agreed.TryGetValue((groupId, c.TutorId), out var agreedRate)
+            ? c with { AgreedRate = agreedRate } : c).ToList();
         var fees = await feeQuery.Select(f => new FeeRecord(f.FeeId, f.TutorId, f.StudentId, f.CourseId,
-            f.TotalFee, f.CreatedDate, f.RequestGroupId)).ToListAsync();
+            f.TotalFee, f.CreatedDate, f.RequestGroupId, f.StudyGroupId != null)).ToListAsync();
         var rates = await rateQuery.Select(r => new RateRecord(r.TutorId, r.CourseId, r.HourlyRate)).ToListAsync();
 
         var paymentRows = await (

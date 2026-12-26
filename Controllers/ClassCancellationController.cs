@@ -52,11 +52,11 @@ public sealed class ClassCancellationController : ControllerBase
             return Conflict(new { message = "A class that has already started cannot be cancelled." });
 
         var allowedHours = Math.Max(0, _configuration.GetValue("CancellationPolicy:AllowedHours", 24));
-        var lateFee = Math.Max(0m, _configuration.GetValue("CancellationPolicy:LateFee", 500m));
         var late = classStartsAt - GetPakistanTime() < TimeSpan.FromHours(allowedHours);
 
+        // Leave never costs a fee; "late" means it can no longer be taken.
         return Ok(new CancellationQuoteDto(requestId, classStartsAt, allowedHours,
-            late ? lateFee : 0m, late, _configuration["CancellationPolicy:Currency"] ?? "PKR"));
+            0m, late, _configuration["CancellationPolicy:Currency"] ?? "PKR"));
     }
 
     // POST /api/ClassCancellation/request/{requestId}
@@ -86,38 +86,45 @@ public sealed class ClassCancellationController : ControllerBase
             return Conflict(new { message = "A cancellation request is already pending for this class." });
 
         var allowedHours = Math.Max(0, _configuration.GetValue("CancellationPolicy:AllowedHours", 24));
-        var configuredFee = Math.Max(0m, _configuration.GetValue("CancellationPolicy:LateFee", 500m));
-        var late = classStartsAt - now < TimeSpan.FromHours(allowedHours);
+        if (classStartsAt - now < TimeSpan.FromHours(allowedHours))
+            return Conflict(new
+            {
+                message = $"Leave must be asked at least {allowedHours} hours before the class. " +
+                          "The class stays booked and your attendance decides the fee."
+            });
+
+        // Leave in time needs no approval: the class is cancelled and nothing is charged.
         var cancellation = new ClassCancellationRequest
         {
             RequestId = requestId,
             Reason = dto.Reason.Trim(),
-            Status = "Pending",
-            CancellationFee = late ? configuredFee : 0m,
-            IsLate = late,
-            RequestedAt = DateTime.UtcNow
+            Status = "Approved",
+            CancellationFee = 0m,
+            IsLate = false,
+            RequestedAt = DateTime.UtcNow,
+            DecidedAt = DateTime.UtcNow
         };
         dbSet.Add(cancellation);
+        booking.Status = "Cancelled";
         try
         {
             await _db.SaveChangesAsync(ct);
         }
         catch (DbUpdateException)
         {
-            // The filtered unique index in the migration protects parallel submissions.
-            return Conflict(new { message = "A cancellation request is already pending for this class." });
+            return Conflict(new { message = "Leave was already sent for this class." });
         }
 
         var tutorUserId = await _db.Tutors.Where(t => t.TutorId == booking.TutorId)
             .Select(t => t.UserId).SingleOrDefaultAsync(ct);
         await TryNotifyAsync(tutorUserId, "ClassCancellationRequested",
-            "Class cancellation request", "A student requested to cancel a booked class.",
+            "Student on leave", $"A student took leave from the class on {booking.ClassDate:dd MMM yyyy}. It is cancelled.",
             $"class-cancel:requested:{cancellation.CancellationId}:{tutorUserId}", requestId,
             "TutorCancellationRequests", cancellation.CancellationId, ct);
 
         return Ok(new
         {
-            message = "Cancellation request sent to your tutor.",
+            message = "Leave saved. The class is cancelled and will not be charged.",
             cancellationId = cancellation.CancellationId,
             status = cancellation.Status,
             cancellationFee = cancellation.CancellationFee,

@@ -28,6 +28,12 @@ public partial class MakeupClass
 
     public string? Remarks { get; set; }
 
+    /// <summary>Present | Absent: whether the tutor held the class.</summary>
+    public string TutorStatus { get; set; } = "Present";
+
+    /// <summary>Price on the day attendance was first marked; null = free.</summary>
+    public decimal? SessionPrice { get; set; }
+
     public DateTime? CreatedDate { get; set; }
 
     public virtual StudyGroup StudyGroup { get; set; } = null!;

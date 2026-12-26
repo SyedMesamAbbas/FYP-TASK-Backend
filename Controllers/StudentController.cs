@@ -869,10 +869,12 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("search-by-time-location-visiting-tutor")]
-        public async Task<IActionResult> SearchTutorByTimeAndLocation(double? userLat = null, double? userLng = null, int courseId = 0, string sortBy = "feedback", bool urgentSearch = false, bool urgent = false)
+        public async Task<IActionResult> SearchTutorByTimeAndLocation(double? userLat = null, double? userLng = null, int courseId = 0, string sortBy = "feedback", bool urgentSearch = false, bool urgent = false, string? level = null)
         {
             try
             {
+                var teachingLevel = CourseLevels.Normalize(level) ?? CourseLevels.Beginner;
+
                 // =====================================================
                 // STEP 0: VERIFY STUDENT
                 // =====================================================
@@ -1009,7 +1011,12 @@ namespace HouseofTutorAPI.Controllers
                     .Where(x => x.StudentId == studentId)
                     .ToListAsync();
 
-                if (studentSchedules.Count == 0)
+                // Tutors this student rated well are listed first, and may be
+                // booked in slots outside the student's schedule.
+                var ratedTutors = await db.RatedPreviousTutors(studentId);
+                var recommendations = await db.RecommendationsFor(studentId, courseId);
+
+                if (studentSchedules.Count == 0 && ratedTutors.Count == 0)
                 {
                     return NotFound(new
                     {
@@ -1099,6 +1106,14 @@ namespace HouseofTutorAPI.Controllers
                         }
                     )
                     .ToListAsync();
+
+                // Only tutors teaching the chosen level, at that level's rate
+                var levelRates = await db.LevelRates(courseId, teachingLevel);
+
+                allTutorSchedules = allTutorSchedules
+                    .Where(x => levelRates.ContainsKey(x.TutorId))
+                    .Select(x => x with { HourlyRate = levelRates[x.TutorId] })
+                    .ToList();
 
                 Console.WriteLine(
                     $"TOTAL VISITING TUTOR SLOTS: {allTutorSchedules.Count}");
@@ -1334,11 +1349,33 @@ namespace HouseofTutorAPI.Controllers
                             CommonSlots = commonSlots
                         };
                     })
-                    // PLAN FILTER: a tutor is only shown when they share
-                    // at least the number of AVAILABLE common weekly slots
-                    // required by the student's enrolled course plan
-                    // (1 slot for Normal, 2 for Fast track 8x2,
-                    //  4 for Fast track 4x4).
+                    .ToList();
+
+                // PREVIOUS TUTORS: every slot that can be requested, not only
+                // the ones that match the student's schedule.
+                foreach (var tutor in tutorsWithCommonSlots.Where(x => ratedTutors.ContainsKey(x.TutorId)))
+                {
+                    var slots = await RequestableSlots(
+                        studentId,
+                        tutor.TutorId,
+                        allTutorSchedules
+                            .Where(s => s.TutorId == tutor.TutorId)
+                            .Select(s => (s.SlotDay, s.SlotTime))
+                            .ToList(),
+                        studentSchedules,
+                        enrollment?.SelectedDurationWeeks ?? 16,
+                        needsLtRoom: false);
+
+                    tutor.CommonSlots.Clear();
+                    tutor.CommonSlots.AddRange(slots);
+                }
+
+                // PLAN FILTER: a tutor is only shown when they have
+                // at least the number of AVAILABLE weekly slots
+                // required by the student's enrolled course plan
+                // (1 slot for Normal, 2 for Fast track 8x2,
+                //  4 for Fast track 4x4).
+                tutorsWithCommonSlots = tutorsWithCommonSlots
                     .Where(x =>
                         x.CommonSlots.Count(s => s.is_available) >=
                         requiredSlotsPerWeek)
@@ -1583,7 +1620,16 @@ namespace HouseofTutorAPI.Controllers
                             average_rating = averageRating,
                             total_reviews = totalReviews,
 
-                            common_slots = x.CommonSlots
+                            common_slots = x.CommonSlots,
+
+                            recommended_by = recommendations.GetValueOrDefault(x.TutorId)
+                                ?? new List<RecommendedBy>(),
+                            is_previous_tutor = ratedTutors.ContainsKey(x.TutorId),
+                            my_rating = ratedTutors.GetValueOrDefault(x.TutorId)?.Rating,
+                            my_rated_course = ratedTutors.GetValueOrDefault(x.TutorId)?.CourseTitle,
+                            schedule_match = ratedTutors.ContainsKey(x.TutorId)
+                                ? ScheduleMatch(x.CommonSlots, requiredSlotsPerWeek)
+                                : null
                         };
                     })
                     .ToList();
@@ -1633,6 +1679,23 @@ namespace HouseofTutorAPI.Controllers
                             .ThenBy(x => x.distance ?? x.straight_line_distance_km ?? double.MaxValue)
                             .ToList();
                         break;
+                }
+
+                // Previous tutors first: higher rating, then better schedule
+                // match. Then tutors recommended to this student. OrderBy is
+                // stable, so everyone else keeps the chosen sort.
+                result = result
+                    .OrderByDescending(x => x.my_rating ?? 0)
+                    .ThenBy(x => ScheduleMatchOrder(x.schedule_match))
+                    .ThenByDescending(x => x.recommended_by.Count)
+                    .ToList();
+
+                if (result.Count == 0 && studentSchedules.Count == 0)
+                {
+                    return NotFound(new
+                    {
+                        message = "Student has no schedules defined."
+                    });
                 }
 
                 // =====================================================
@@ -1702,7 +1765,7 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("compare-tutors")]
-        public async Task<IActionResult> CompareTutors([FromQuery] int courseId, [FromQuery] string? tutorIds = null)
+        public async Task<IActionResult> CompareTutors([FromQuery] int courseId, [FromQuery] string? tutorIds = null, [FromQuery] string? level = null)
         {
             try
             {
@@ -1843,10 +1906,16 @@ namespace HouseofTutorAPI.Controllers
                     }
                 ).ToListAsync();
 
-                // One row per tutor (a tutor can have more than one rate row).
+                var levelRates = await db.LevelRates(
+                    courseId, CourseLevels.Normalize(level) ?? CourseLevels.Beginner);
+
+                // One row per tutor (a tutor can have more than one rate row),
+                // only those teaching the level, at that level's rate.
                 var tutors = tutorRows
                     .GroupBy(x => x.TutorId)
                     .Select(g => g.First())
+                    .Where(x => levelRates.ContainsKey(x.TutorId))
+                    .Select(x => x with { HourlyRate = levelRates[x.TutorId] })
                     .ToList();
 
                 if (tutors.Count < MinCompare)
@@ -2126,7 +2195,7 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("tutor-profile/{tutorId:int}")]
-        public async Task<IActionResult> GetTutorProfile(int tutorId, [FromQuery] int? courseId = null)
+        public async Task<IActionResult> GetTutorProfile(int tutorId, [FromQuery] int? courseId = null, [FromQuery] string? level = null)
         {
             try
             {
@@ -2215,14 +2284,31 @@ namespace HouseofTutorAPI.Controllers
                         grade = tc.Grade,
                         institute = tc.Institute,
                         is_completed = db.StudentCourseFees.Any(f => f.TutorId == tc.TutorId && f.CourseId == tc.CourseId &&
-                            f.FinalizedAt != null && (f.RequestGroup == null || f.RequestGroup.Status != "Left")),
+                            f.FinalizedAt != null && f.StudyGroupId == null && (f.RequestGroup == null || f.RequestGroup.Status != "Left")),
                         completed_date = db.StudentCourseFees.Where(f => f.TutorId == tc.TutorId && f.CourseId == tc.CourseId &&
-                            f.FinalizedAt != null && (f.RequestGroup == null || f.RequestGroup.Status != "Left"))
+                            f.FinalizedAt != null && f.StudyGroupId == null && (f.RequestGroup == null || f.RequestGroup.Status != "Left"))
                             .Max(f => f.FinalizedAt),
                         lab_completed = tc.LabCompleted,
                         verification_status = tc.GradeVerificationStatus
                     }
                 ).ToListAsync();
+
+                // Show the chosen level's rate for the searched course
+                var chosenLevel = CourseLevels.Normalize(level);
+
+                if (chosenLevel != null && courseId.HasValue)
+                {
+                    var tutorLevels = await db.TutorLevels(tutorId, courseId.Value);
+
+                    if (tutorLevels.TryGetValue(chosenLevel, out var levelRate))
+                    {
+                        courses = courses
+                            .Select(c => c.course_id == courseId.Value
+                                ? c with { hourly_rate = (decimal?)levelRate }
+                                : c)
+                            .ToList();
+                    }
+                }
 
                 // ---------- STEP 4: RATINGS / REVIEWS ----------
 
@@ -2440,10 +2526,12 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("search-non-visiting-tutors")]
-        public async Task<IActionResult> SearchNonVisitingTutors(int courseId, string sortBy = "feedback")
+        public async Task<IActionResult> SearchNonVisitingTutors(int courseId, string sortBy = "feedback", string? level = null)
         {
             try
             {
+                var teachingLevel = CourseLevels.Normalize(level) ?? CourseLevels.Beginner;
+
                 // =====================================================
                 // STEP 0: VERIFY STUDENT
                 // =====================================================
@@ -2544,7 +2632,12 @@ namespace HouseofTutorAPI.Controllers
                     .Where(x => x.StudentId == studentId)
                     .ToListAsync();
 
-                if (studentSchedules.Count == 0)
+                // Tutors this student rated well are listed first, and may be
+                // booked in slots outside the student's schedule.
+                var ratedTutors = await db.RatedPreviousTutors(studentId);
+                var recommendations = await db.RecommendationsFor(studentId, courseId);
+
+                if (studentSchedules.Count == 0 && ratedTutors.Count == 0)
                 {
                     return NotFound(new
                     {
@@ -2747,6 +2840,14 @@ namespace HouseofTutorAPI.Controllers
                             x.language_id,
                             x.language_name
                         }).ToList());
+
+                // Only tutors teaching the chosen level, at that level's rate
+                var levelRates = await db.LevelRates(courseId, teachingLevel);
+
+                allTutorSchedules = allTutorSchedules
+                    .Where(x => levelRates.ContainsKey(x.TutorId))
+                    .Select(x => x with { HourlyRate = levelRates[x.TutorId] })
+                    .ToList();
 
                 Console.WriteLine(
                     $"NON-VISITING TUTOR SLOTS: {allTutorSchedules.Count}");
@@ -2995,11 +3096,33 @@ namespace HouseofTutorAPI.Controllers
                             CommonSlots = commonSlots
                         };
                     })
-                    // PLAN FILTER: a tutor is only shown when they share
-                    // at least the number of AVAILABLE common weekly slots
-                    // required by the student's enrolled course plan
-                    // (1 slot for Normal, 2 for Fast track 8x2,
-                    //  4 for Fast track 4x4).
+                    .ToList();
+
+                // PREVIOUS TUTORS: every slot that can be requested, not only
+                // the ones that match the student's schedule.
+                foreach (var tutor in tutorsWithCommonSlots.Where(x => ratedTutors.ContainsKey(x.TutorId)))
+                {
+                    var slots = await RequestableSlots(
+                        studentId,
+                        tutor.TutorId,
+                        allTutorSchedules
+                            .Where(s => s.TutorId == tutor.TutorId)
+                            .Select(s => (s.SlotDay, s.SlotTime))
+                            .ToList(),
+                        studentSchedules,
+                        enrollment?.SelectedDurationWeeks ?? 16,
+                        needsLtRoom: true);
+
+                    tutor.CommonSlots.Clear();
+                    tutor.CommonSlots.AddRange(slots);
+                }
+
+                // PLAN FILTER: a tutor is only shown when they have
+                // at least the number of AVAILABLE weekly slots
+                // required by the student's enrolled course plan
+                // (1 slot for Normal, 2 for Fast track 8x2,
+                //  4 for Fast track 4x4).
+                tutorsWithCommonSlots = tutorsWithCommonSlots
                     .Where(x =>
                         x.CommonSlots.Count(s => s.is_available) >=
                         requiredSlotsPerWeek)
@@ -3170,7 +3293,16 @@ namespace HouseofTutorAPI.Controllers
 
                             total_reviews = totalReviews,
 
-                            common_slots = x.CommonSlots
+                            common_slots = x.CommonSlots,
+
+                            recommended_by = recommendations.GetValueOrDefault(x.TutorId)
+                                ?? new List<RecommendedBy>(),
+                            is_previous_tutor = ratedTutors.ContainsKey(x.TutorId),
+                            my_rating = ratedTutors.GetValueOrDefault(x.TutorId)?.Rating,
+                            my_rated_course = ratedTutors.GetValueOrDefault(x.TutorId)?.CourseTitle,
+                            schedule_match = ratedTutors.ContainsKey(x.TutorId)
+                                ? ScheduleMatch(x.CommonSlots, requiredSlotsPerWeek)
+                                : null
                         };
                     })
                     .ToList();
@@ -3225,6 +3357,23 @@ namespace HouseofTutorAPI.Controllers
                             .ToList();
 
                         break;
+                }
+
+                // Previous tutors first: higher rating, then better schedule
+                // match. Then tutors recommended to this student. OrderBy is
+                // stable, so everyone else keeps the chosen sort.
+                result = result
+                    .OrderByDescending(x => x.my_rating ?? 0)
+                    .ThenBy(x => ScheduleMatchOrder(x.schedule_match))
+                    .ThenByDescending(x => x.recommended_by.Count)
+                    .ToList();
+
+                if (result.Count == 0 && studentSchedules.Count == 0)
+                {
+                    return NotFound(new
+                    {
+                        message = "Student has no schedules defined."
+                    });
                 }
 
                 // =====================================================
@@ -3303,6 +3452,19 @@ namespace HouseofTutorAPI.Controllers
                     return BadRequest(new
                     {
                         message = "Valid course is required."
+                    });
+                }
+
+                // Older apps send no level; that means Beginner.
+                var bookingLevel = string.IsNullOrWhiteSpace(dto.level)
+                    ? CourseLevels.Beginner
+                    : CourseLevels.Normalize(dto.level);
+
+                if (bookingLevel == null)
+                {
+                    return BadRequest(new
+                    {
+                        message = "Level must be Beginner, Medium or Advanced."
                     });
                 }
 
@@ -3702,6 +3864,12 @@ namespace HouseofTutorAPI.Controllers
                 {
                     var problem = await db.TutorProblem(tutorId, dto.course_id);
 
+                    if (problem == null &&
+                        !(await db.TutorLevels(tutorId, dto.course_id)).ContainsKey(bookingLevel))
+                    {
+                        problem = $"This tutor does not teach the {bookingLevel} level of this course.";
+                    }
+
                     if (problem != null)
                     {
                         return BadRequest(new
@@ -3738,6 +3906,11 @@ namespace HouseofTutorAPI.Controllers
                         selectedTutorIds.Contains(r.TutorId.Value))
                     .ToListAsync();
 
+                // Only a previous tutor the student rated well may be requested
+                // outside the student's schedule; those slots are then added to it.
+                var ratedTutors = await db.RatedPreviousTutors(student.StudentId);
+                var slotsToAdd = new List<(string Day, string Time)>();
+
                 foreach (var tutorSlot in dto.tutor_requests)
                 {
                     var tutorScheduleRowsForTutor =
@@ -3760,7 +3933,13 @@ namespace HouseofTutorAPI.Controllers
                                 NormalizeTime(s.Time) ==
                                     NormalizeTime(slot.Time));
 
-                        if (!commonWithStudent)
+                        if (!commonWithStudent &&
+                            tutorSlot.add_to_schedule &&
+                            ratedTutors.ContainsKey(tutorSlot.tutor_id))
+                        {
+                            slotsToAdd.Add(slot);
+                        }
+                        else if (!commonWithStudent)
                         {
                             return BadRequest(new
                             {
@@ -3987,6 +4166,24 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
+                // Saved inside this transaction, so a failed request leaves the
+                // schedule as it was. New rows follow the existing ones.
+                var scheduleSample = studentScheduleRows.FirstOrDefault();
+
+                foreach (var slot in slotsToAdd.DistinctBy(s =>
+                             NormalizeDay(s.Day) + "|" + NormalizeTime(s.Time)))
+                {
+                    db.StudentSchedules.Add(new StudentSchedule
+                    {
+                        StudentId = student.StudentId,
+                        Day = slot.Day[..3],
+                        Time = slot.Time,
+                        Type = scheduleSample?.Type ?? "Full Time",
+                        StartDate = scheduleSample?.StartDate,
+                        EndDate = scheduleSample?.EndDate
+                    });
+                }
+
                 // =========================================
                 // STEP 13: CREATE REQUEST GROUP
                 // =========================================
@@ -4001,7 +4198,9 @@ namespace HouseofTutorAPI.Controllers
 
                     Status = "Searching",
 
-                    CurrentRequestId = null
+                    CurrentRequestId = null,
+
+                    Level = bookingLevel
                 };
 
                 db.RequestGroups.Add(group);
@@ -4233,17 +4432,12 @@ namespace HouseofTutorAPI.Controllers
                     .Where(t => requestedTutorIds.Contains(t.TutorId))
                     .ToListAsync();
 
-                var requestedRates = await db.TutorCourseRates
-                    .AsNoTracking()
-                    .Where(r => r.CourseId == dto.course_id &&
-                                requestedTutorIds.Contains(r.TutorId))
-                    .ToListAsync();
+                var requestedRates = await db.LevelRates(dto.course_id, bookingLevel);
 
                 var tutorFeeInfos = requestedTutorIds
                     .Select(tid =>
                     {
                         var tutorEntity = requestedTutors.FirstOrDefault(t => t.TutorId == tid);
-                        var rateEntity = requestedRates.FirstOrDefault(r => r.TutorId == tid);
 
                         RadiusMatchType radiusMatch = ExtendedRadiusPolicy.EvaluateMatch(
                             tutorEntity,
@@ -4254,7 +4448,9 @@ namespace HouseofTutorAPI.Controllers
                             radiusMatch == RadiusMatchType.WithinExtendedRadius;
 
                         decimal multiplier = ExtendedRadiusPolicy.GetFeeMultiplier(radiusMatch);
-                        decimal? normalRate = rateEntity?.HourlyRate;
+                        decimal? normalRate = requestedRates.TryGetValue(tid, out var levelRate)
+                            ? levelRate
+                            : null;
 
                         return new
                         {
@@ -5095,6 +5291,8 @@ namespace HouseofTutorAPI.Controllers
 
                     ParentRequestId = oldRequest.RequestId,
 
+                    MakeupForRequestId = oldRequest.MakeupForRequestId,
+
                     RequestDate = DateTime.Now,
 
                     // COPY ORIGINAL REQUEST DETAILS
@@ -5339,6 +5537,8 @@ namespace HouseofTutorAPI.Controllers
                     RequestType = "Preschedule",
 
                     ParentRequestId = oldRequest.RequestId,
+
+                    MakeupForRequestId = oldRequest.MakeupForRequestId,
 
                     RequestDate = DateTime.Now,
 
@@ -6873,9 +7073,16 @@ namespace HouseofTutorAPI.Controllers
                         fee.CourseId,
                         fee.TutorId,
 
-                        Course = course.CourseTitle,
+                        Course = fee.StudyGroup == null
+                            ? course.CourseTitle
+                            : course.CourseTitle + " (group: " + fee.StudyGroup.GroupName + ")",
 
                         Tutor = tutorUser.FullName,
+
+                        fee.StudyGroupId,
+                        GroupName = fee.StudyGroup == null ? null : fee.StudyGroup.GroupName,
+                        course.CourseTitle,
+                        fee.GroupSessions,
 
                         TotalFee = fee.TotalFee,
 
@@ -6940,6 +7147,10 @@ namespace HouseofTutorAPI.Controllers
                     f.CourseId,
                     f.TutorId,
                     f.Course,
+                    f.StudyGroupId,
+                    f.GroupName,
+                    f.CourseTitle,
+                    f.GroupSessions,
                     f.Tutor,
                     f.TotalFee,
                     f.Paid,
@@ -7710,7 +7921,9 @@ namespace HouseofTutorAPI.Controllers
                     {
                         payment.PaymentId,
                         payment.FeeId,
-                        Course = course.CourseTitle,
+                        Course = fee.StudyGroup == null
+                            ? course.CourseTitle
+                            : course.CourseTitle + " (group: " + fee.StudyGroup.GroupName + ")",
                         Tutor = tutorUser.FullName,
                         payment.Amount,
                         payment.PaymentType,
@@ -9969,7 +10182,9 @@ namespace HouseofTutorAPI.Controllers
                     CourseId = model.CourseId,
                     MaxStudents = 10,
                     Status = "Open",
-                    CreatedDate = DateTime.Now
+                    CreatedDate = DateTime.Now,
+                    // Every later class of the group is charged at today's rate.
+                    AgreedHourlyRate = await db.CurrentRate(model.TutorId, model.CourseId)
                 };
 
                 db.StudyGroups.Add(group);
@@ -10938,6 +11153,9 @@ namespace HouseofTutorAPI.Controllers
             member.Status = "Left";
             await db.SaveChangesAsync();
 
+            // What the student attended is payable now.
+            var groupFee = await db.LeaveGroup(group, student.StudentId);
+
             int maxStudents = Math.Min(group.MaxStudents, 10);
             int memberCount = await db.StudyGroupMembers.CountAsync(m =>
                 m.StudyGroupId == studyGroupId && m.Status == "Active");
@@ -10948,9 +11166,16 @@ namespace HouseofTutorAPI.Controllers
             await db.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            if (groupFee != null)
+                await db.NotifyGroupFee(_notificationService, student.StudentId, "Study group fee",
+                    $"You left the study group {group.GroupName}. Group fee to pay: Rs {groupFee.TotalFee:N0}.",
+                    $"groupfee:left:{groupFee.FeeId}", groupFee.FeeId);
+
             return Ok(new
             {
-                message = "You have left the study group.",
+                message = "You have left the study group."
+                          + (groupFee == null ? "" : $" Group fee to pay: Rs {groupFee.TotalFee:N0}."),
+                groupFee = groupFee?.TotalFee ?? 0,
                 studyGroupId,
                 studentId = student.StudentId,
                 membershipStatus = member.Status,
@@ -11228,6 +11453,88 @@ namespace HouseofTutorAPI.Controllers
         }
 
         // =========================================================
+        // PREVIOUS TUTOR SLOTS
+        // =========================================================
+
+        /// <summary>
+        /// The tutor's weekly slots that create-request would accept from this student,
+        /// whether or not they are in the student's schedule. Matching slots come first.
+        /// </summary>
+        private async Task<List<TutorAvailableSlotDto>> RequestableSlots(int studentId, int tutorId,
+            List<(string Day, string Time)> tutorSlots, List<StudentSchedule> studentSchedules,
+            int weeks, bool needsLtRoom)
+        {
+            var accepted = await db.Requests.AsNoTracking()
+                .Where(r => r.Status == "Accepted" && r.TutorId == tutorId)
+                .ToListAsync();
+
+            var startDate = DateOnly.FromDateTime(DateTime.Today);
+            var result = new List<TutorAvailableSlotDto>();
+
+            foreach (var slot in tutorSlots.DistinctBy(s => NormalizeDay(s.Day) + "|" + NormalizeTime(s.Time)))
+            {
+                if (!TryParseTimeRange(slot.Time, out var start, out var end))
+                    continue;
+
+                bool taken = accepted.Any(r =>
+                    NormalizeDay(r.Day) == NormalizeDay(slot.Day) &&
+                    (TryParseTimeRange(r.Time, out var bookedStart, out var bookedEnd)
+                        ? start < bookedEnd && bookedStart < end
+                        : NormalizeTime(r.Time) == NormalizeTime(slot.Time)));
+
+                if (taken)
+                    continue;
+
+                var clash = await db.FindClassClash(tutorId, new[] { studentId },
+                    ClassRules.WeeklySessions(startDate, weeks, new[] { slot }));
+
+                if (clash != null)
+                    continue;
+
+                LtRoomOption? room = null;
+
+                if (needsLtRoom)
+                {
+                    room = await db.FindAvailableLtRoom(slot.Day,
+                        TimeOnly.FromTimeSpan(start), TimeOnly.FromTimeSpan(end));
+
+                    if (room == null)
+                        continue;
+                }
+
+                result.Add(new TutorAvailableSlotDto
+                {
+                    day = slot.Day,
+                    time = slot.Time,
+                    is_available = true,
+                    availability_message = room == null
+                        ? "Available"
+                        : $"Available in {room.RoomName}. {room.RemainingCapacity} LT place(s) remaining.",
+                    request_type = "",
+                    in_my_schedule = studentSchedules.Any(s =>
+                        NormalizeDay(s.Day) == NormalizeDay(slot.Day) &&
+                        NormalizeTime(s.Time) == NormalizeTime(slot.Time)),
+                    lt_room_id = room?.LtRoomId,
+                    lt_room_name = room?.RoomName,
+                    lt_room_capacity = room?.Capacity,
+                    lt_booked_count = room?.BookedCount,
+                    lt_remaining_capacity = room?.RemainingCapacity
+                });
+            }
+
+            return result.OrderByDescending(s => s.in_my_schedule).ToList();
+        }
+
+        private static string ScheduleMatch(List<TutorAvailableSlotDto> slots, int required)
+        {
+            int matching = slots.Count(s => s.in_my_schedule);
+            return matching >= required ? "full" : matching > 0 ? "partial" : "none";
+        }
+
+        private static int ScheduleMatchOrder(string? match) =>
+            match == "full" ? 0 : match == "partial" ? 1 : 2;
+
+        // =========================================================
         // SAVE COURSE CONTENT FILE
         // =========================================================
         private async Task<string> SaveCourseContent(IFormFile file, int studentId, int courseId)
@@ -11371,6 +11678,9 @@ namespace HouseofTutorAPI.Controllers
 
         public int? lt_remaining_capacity { get; set; }
 
+        // False only for a previous tutor's free slot outside the student's schedule.
+        public bool in_my_schedule { get; set; } = true;
+
     }
 
     public class TutorSearchResultDto
@@ -11425,6 +11735,9 @@ namespace HouseofTutorAPI.Controllers
     {
         public int course_id { get; set; }
 
+        // Beginner, Medium or Advanced
+        public string? level { get; set; }
+
         // Each tutor has an individual day and time
         public List<CreateTutorRequestDto> tutor_requests { get; set; } = new();
 
@@ -11456,6 +11769,10 @@ namespace HouseofTutorAPI.Controllers
         // enrolled course plan). When omitted, the single
         // day/time pair above is used as the only slot.
         public List<CreateRequestSlotDto>? slots { get; set; }
+
+        // The student agreed to add slots outside their schedule
+        // (accepted only for a previous tutor they rated well).
+        public bool add_to_schedule { get; set; }
     }
 
     // One weekly slot (day + time range) selected by

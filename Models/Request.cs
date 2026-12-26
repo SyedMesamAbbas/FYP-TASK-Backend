@@ -42,6 +42,12 @@ public partial class Request
 
     public int? StudyGroupId { get; set; }
 
+    /// <summary>The missed one-to-one class this class makes up.</summary>
+    public int? MakeupForRequestId { get; set; }
+
+    /// <summary>False only for classes completed before attendance decided the fee.</summary>
+    public bool AttendanceRequired { get; set; } = true;
+
     public virtual Course? Course { get; set; }
 
     public virtual RequestGroup? RequestGroup { get; set; }

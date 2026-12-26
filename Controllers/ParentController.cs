@@ -81,8 +81,6 @@ namespace HouseofTutorAPI.Controllers
                     join u in db.Users
                         on s.UserId equals u.UserId
                     where childIds.Contains(s.StudentId)
-                     && s.FeeResponsibility != null
-                  && s.FeeResponsibility.ToLower() == "byparent"
                     select new
                     {
                         s.StudentId,
@@ -93,7 +91,9 @@ namespace HouseofTutorAPI.Controllers
                         u.Cnic,
                         s.Location,
                         s.Latitude,
-                        s.Longitude
+                        s.Longitude,
+                        // The app hides the Fee button when the child pays for themselves.
+                        parentPaysFee = s.FeeResponsibility == "ByParent"
                     }).ToListAsync();
 
                 return Ok(children);
@@ -464,10 +464,10 @@ namespace HouseofTutorAPI.Controllers
                 }
 
                 // Get all children of this parent
-                var childIds = await db.ChildIds(userId);
+                var childIds = await db.FeeChildIds(userId);
                 var children = db.Students
                     .Include(s => s.User)
-                    .Where(s => childIds.Contains(s.StudentId) && s.FeeResponsibility == "ByParent")
+                    .Where(s => childIds.Contains(s.StudentId))
                     .ToList();
 
                 if (!children.Any())
@@ -537,8 +537,14 @@ namespace HouseofTutorAPI.Controllers
                             fee.FeeId,
                             fee.CourseId,
                             fee.TutorId,
-                            Course = course.CourseTitle,
+                            Course = fee.StudyGroup == null
+                            ? course.CourseTitle
+                            : course.CourseTitle + " (group: " + fee.StudyGroup.GroupName + ")",
                             Tutor = tutorUser.FullName,
+                            fee.StudyGroupId,
+                            GroupName = fee.StudyGroup == null ? null : fee.StudyGroup.GroupName,
+                            course.CourseTitle,
+                            fee.GroupSessions,
                             TotalFee = fee.TotalFee,
 
                             // Only ACCEPTED payments reduce the balance.
@@ -561,6 +567,10 @@ namespace HouseofTutorAPI.Controllers
                         f.CourseId,
                         f.TutorId,
                         f.Course,
+                        f.StudyGroupId,
+                        f.GroupName,
+                        f.CourseTitle,
+                        f.GroupSessions,
                         f.Tutor,
                         f.TotalFee,
                         f.Paid,
@@ -769,24 +779,8 @@ namespace HouseofTutorAPI.Controllers
                 if (fee == null)
                     return NotFound();
 
-                bool isLinkedChild = false;
-
-                if (!string.IsNullOrWhiteSpace(parent.Cnic))
-                {
-                    isLinkedChild = db.Students.Any(s =>
-                        s.StudentId == fee.StudentId &&
-                        s.FatherCnic == parent.Cnic);
-                }
-
-                if (!isLinkedChild)
-                {
-                    isLinkedChild = db.ParentStudents.Any(ps =>
-                        ps.ParentUserId == userId &&
-                        ps.StudentId == fee.StudentId &&
-                        ps.Status == "Active");
-                }
-
-                if (!isLinkedChild)
+                // A child who pays their own fee is not the parent's to pay or see.
+                if (!(await db.FeeChildIds(userId)).Contains(fee.StudentId))
                     return Forbid();
 
 
@@ -1009,7 +1003,7 @@ namespace HouseofTutorAPI.Controllers
                 if (parent == null)
                     return Unauthorized("Parent not found.");
 
-                var childIds = await db.ChildIds(userId);
+                var childIds = await db.FeeChildIds(userId);
 
 
                 // =====================================================
@@ -1047,7 +1041,9 @@ namespace HouseofTutorAPI.Controllers
                         payment.FeeId,
                         StudentId = student.StudentId,
                         Student = studentUser.FullName,
-                        Course = course.CourseTitle,
+                        Course = fee.StudyGroup == null
+                            ? course.CourseTitle
+                            : course.CourseTitle + " (group: " + fee.StudyGroup.GroupName + ")",
                         Tutor = tutorUser.FullName,
                         payment.Amount,
                         payment.PaymentType,

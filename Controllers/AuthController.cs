@@ -522,45 +522,8 @@ namespace HouseofTutorAPI.Controllers
 
                 string password = dto.password ?? "";
 
-                if (password.Length < 8)
-                {
-                    return BadRequest(new
-                    {
-                        message = "Password must be at least 8 characters long."
-                    });
-                }
-
-                if (!password.Any(char.IsUpper))
-                {
-                    return BadRequest(new
-                    {
-                        message = "Password must contain at least one capital letter (A-Z)."
-                    });
-                }
-
-                if (!password.Any(char.IsLower))
-                {
-                    return BadRequest(new
-                    {
-                        message = "Password must contain at least one small letter (a-z)."
-                    });
-                }
-
-                if (!password.Any(char.IsDigit))
-                {
-                    return BadRequest(new
-                    {
-                        message = "Password must contain at least one number (0-9)."
-                    });
-                }
-
-                if (!password.Any(c => !char.IsLetterOrDigit(c)))
-                {
-                    return BadRequest(new
-                    {
-                        message = "Password must contain at least one special character (@, #, $, !, etc.)."
-                    });
-                }
+                if (PasswordRules.Problem(password) is string passwordProblem)
+                    return BadRequest(new { message = passwordProblem });
 
                 // =====================================================
                 // 7. NORMALIZE FATHER CNIC
@@ -1091,6 +1054,31 @@ namespace HouseofTutorAPI.Controllers
         //        message = "Login successful"
         //    });
         //}
+
+        // Any signed-in user can change their own password.
+        [Authorize]
+        [HttpPost("change-password")]
+        public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordDto dto)
+        {
+            var userId = User.UserId();
+            var user = await db.Users.FirstOrDefaultAsync(u => u.UserId == userId);
+            if (user == null) return Unauthorized(new { message = "Please log in again." });
+
+            // Login ignores spaces around the password, so they are ignored here too.
+            var oldPassword = (dto.OldPassword ?? "").Trim();
+            var newPassword = (dto.NewPassword ?? "").Trim();
+
+            if ((user.Password ?? "").Trim() != oldPassword)
+                return BadRequest(new { message = "Your current password is not correct." });
+            if (PasswordRules.Problem(newPassword) is string problem)
+                return BadRequest(new { message = problem });
+            if (newPassword == oldPassword)
+                return BadRequest(new { message = "The new password must be different from the current one." });
+
+            user.Password = newPassword;
+            await db.SaveChangesAsync();
+            return Ok(new { message = "Password changed. Use the new one the next time you log in." });
+        }
 
         [HttpPost("login")]
         public async Task<IActionResult> Login([FromBody] LoginDTO dto)

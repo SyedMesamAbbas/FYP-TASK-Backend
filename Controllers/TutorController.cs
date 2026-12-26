@@ -362,6 +362,11 @@ namespace HouseofTutorAPI.Controllers
 
                         request_group_id = r.RequestGroupId,
 
+                        level = db.RequestGroups
+                            .Where(g => g.RequestGroupId == r.RequestGroupId)
+                            .Select(g => g.Level)
+                            .FirstOrDefault(),
+
                         request_date = r.RequestDate,
 
                         class_date = r.ClassDate,
@@ -1162,6 +1167,9 @@ namespace HouseofTutorAPI.Controllers
 
                     plan.ApprovedByTutorId = request.TutorId.Value;
 
+                    // The student pays the rate of today for the whole course.
+                    await db.AgreeRate(request.RequestGroupId, request.TutorId, request.StudentId, request.CourseId);
+
                     // Close request group
                     group.Status = "Accepted";
 
@@ -1307,6 +1315,8 @@ namespace HouseofTutorAPI.Controllers
                         }
                     }
                 }
+
+                await db.AgreeRate(request.RequestGroupId, request.TutorId, request.StudentId, request.CourseId);
 
                 await db.SaveChangesAsync();
 
@@ -1480,6 +1490,8 @@ namespace HouseofTutorAPI.Controllers
                     .OrderBy(c => c.CourseTitle)
                     .ToListAsync();
 
+                var levelRows = await db.CourseLevelRanges.AsNoTracking().ToListAsync();
+
                 // Resolve the fee range for THIS tutor's type in memory
                 // (Visiting pair / Non-Visiting pair, legacy fallback).
                 // min_hourly_rate/max_hourly_rate now hold the APPLICABLE
@@ -1517,7 +1529,17 @@ namespace HouseofTutorAPI.Controllers
                         non_visiting_admin_set_min_hourly_rate = nonVisiting?.Min,
                         non_visiting_admin_set_max_hourly_rate = nonVisiting?.Max,
 
-                        teaching_mode = tutor.TeachingMode
+                        teaching_mode = tutor.TeachingMode,
+
+                        levels = CourseLevels.All.Select(level =>
+                        {
+                            var row = levelRows.FirstOrDefault(r => r.CourseId == c.CourseId && r.Level == level);
+                            var range = level == CourseLevels.Beginner
+                                ? applicable
+                                : row == null ? null
+                                    : FeeRangeHelper.ResolveApplicableRange(CourseLevels.AsCourse(row), tutor.TeachingMode);
+                            return new { level, min_hourly_rate = range?.Min, max_hourly_rate = range?.Max };
+                        }).ToList()
                     };
                 }).ToList();
 
@@ -1618,6 +1640,14 @@ namespace HouseofTutorAPI.Controllers
                 var visitingRange = FeeRangeHelper.EffectiveVisitingRange(course);
                 var nonVisitingRange = FeeRangeHelper.EffectiveNonVisitingRange(course);
 
+                var levelRanges = new List<object>();
+
+                foreach (var level in CourseLevels.All)
+                {
+                    var range = await db.LevelRange(course, level, teachingMode);
+                    levelRanges.Add(new { level, min_hourly_rate = range?.Min, max_hourly_rate = range?.Max });
+                }
+
                 return Ok(new
                 {
                     success = true,
@@ -1638,6 +1668,8 @@ namespace HouseofTutorAPI.Controllers
                     non_visiting_max_hourly_rate = nonVisitingRange?.Max,
 
                     teaching_mode = teachingMode,
+
+                    levels = levelRanges,
 
                     is_programming = course.IsProgramming,
                     has_lab_component = course.HasLabComponent
@@ -1897,57 +1929,36 @@ namespace HouseofTutorAPI.Controllers
                     }
 
                     // =====================================
-                    // HOURLY RATE VALIDATION
+                    // LEVELS AND HOURLY RATES
+                    // Each level has its own admin range. An older app
+                    // sends only HourlyRate, which means Beginner.
                     // =====================================
 
-                    if (item.HourlyRate <= 0)
+                    var requestedLevels = item.Levels is { Count: > 0 }
+                        ? item.Levels
+                        : new List<TutorLevelRateDto>
+                        {
+                            new() { Level = CourseLevels.Beginner, HourlyRate = item.HourlyRate }
+                        };
+
+                    var checkedLevels = await CheckLevels(course, tutor.TeachingMode, grade, requestedLevels);
+
+                    if (checkedLevels.Error != null)
                     {
                         return BadRequest(new
                         {
-                            message = $"Hourly rate must be greater than zero for {course.CourseTitle}."
-                        });
-                    }
-
-                    // Range depends on THIS tutor's TeachingMode:
-                    // Visiting pair for Visiting tutors, Non-Visiting pair
-                    // for Non-Visiting tutors, legacy pair as fallback.
-                    var applicableRange = FeeRangeHelper.ResolveApplicableRange(
-                        course, tutor.TeachingMode);
-
-                    if (applicableRange == null)
-                    {
-                        return BadRequest(new
-                        {
-                            message = $"Hourly rate range is not configured for {course.CourseTitle} for {FeeRangeHelper.Label(tutor.TeachingMode)} tutors. Please contact Admin."
-                        });
-                    }
-
-                    decimal minRate = applicableRange.Value.Min;
-                    decimal maxRate = applicableRange.Value.Max;
-
-                    if (minRate <= 0 || maxRate <= 0 ||
-                        minRate > maxRate)
-                    {
-                        return BadRequest(new
-                        {
-                            message = $"Invalid admin rate configuration for {course.CourseTitle}."
-                        });
-                    }
-
-                    if (item.HourlyRate < minRate ||
-                        item.HourlyRate > maxRate)
-                    {
-                        return BadRequest(new
-                        {
-                            message = $"Rate for {course.CourseTitle} must be between Rs. {minRate:0.##} and Rs. {maxRate:0.##} for {FeeRangeHelper.Label(tutor.TeachingMode)} tutors.",
+                            message = checkedLevels.Error,
                             teaching_mode = tutor.TeachingMode,
                             course_id = course.CourseId,
-                            course_name = course.CourseTitle,
-                            min_rate = minRate,
-                            max_rate = maxRate,
-                            entered_rate = item.HourlyRate
+                            course_name = course.CourseTitle
                         });
                     }
+
+                    // Tutor_Course_Rate keeps the lowest level's rate.
+                    item.HourlyRate = checkedLevels.BaseRate;
+
+                    decimal minRate = checkedLevels.BaseMin;
+                    decimal maxRate = checkedLevels.BaseMax;
 
                     // =====================================
                     // 6. PROGRAMMING SUBJECT VALIDATION
@@ -2177,6 +2188,8 @@ namespace HouseofTutorAPI.Controllers
                         FeeRangeHelper.ApplySnapshot(existingRate, course, (minRate, maxRate));
                     }
 
+                    await db.SetLevels(tutor.TutorId, item.CourseId, checkedLevels.Levels);
+
                     // =====================================
                     // 12. SAVE PREVIOUS TEACHER
                     // =====================================
@@ -2403,6 +2416,97 @@ namespace HouseofTutorAPI.Controllers
                     error = ex.InnerException?.Message ?? ex.Message
                 });
             }
+        }
+
+        /// <summary>Checks each level's grade rule and fee range.</summary>
+        private async Task<(string? Error, Dictionary<string, decimal> Levels,
+            decimal BaseRate, decimal BaseMin, decimal BaseMax)> CheckLevels(
+            Course course, string? teachingMode, string? grade, List<TutorLevelRateDto> requested)
+        {
+            var levels = new Dictionary<string, decimal>();
+            (string?, Dictionary<string, decimal>, decimal, decimal, decimal) Fail(string message) =>
+                (message, levels, 0, 0, 0);
+
+            var ranges = new Dictionary<string, (decimal Min, decimal Max)>();
+
+            foreach (var item in requested)
+            {
+                var level = CourseLevels.Normalize(item.Level);
+
+                if (level == null || levels.ContainsKey(level))
+                    return Fail($"Choose Beginner, Medium or Advanced once each for {course.CourseTitle}.");
+
+                if (!CourseLevels.GradeAllows(level, grade))
+                    return Fail($"You need grade A or B in {course.CourseTitle} to teach the Advanced level.");
+
+                var range = await db.LevelRange(course, level, teachingMode);
+
+                if (range == null || range.Value.Min <= 0 || range.Value.Min > range.Value.Max)
+                    return Fail($"The {level} hourly rate range is not configured for {course.CourseTitle} " +
+                        $"for {FeeRangeHelper.Label(teachingMode)} tutors. Please contact Admin.");
+
+                if (item.HourlyRate < range.Value.Min || item.HourlyRate > range.Value.Max)
+                    return Fail($"{level} rate for {course.CourseTitle} must be between Rs. {range.Value.Min:0.##} " +
+                        $"and Rs. {range.Value.Max:0.##} for {FeeRangeHelper.Label(teachingMode)} tutors.");
+
+                levels[level] = item.HourlyRate;
+                ranges[level] = range.Value;
+            }
+
+            if (levels.Count == 0)
+                return Fail($"Choose at least one level for {course.CourseTitle}.");
+
+            var lowest = CourseLevels.All.First(levels.ContainsKey);
+            return (null, levels, levels[lowest], ranges[lowest].Min, ranges[lowest].Max);
+        }
+
+        /// <summary>Sets the levels of a subject already added. New rates apply to new bookings only.</summary>
+        [Authorize]
+        [HttpPut("course-levels/{courseId}")]
+        public async Task<IActionResult> SetCourseLevels(int courseId, [FromBody] SetCourseLevelsDto dto)
+        {
+            var userId = User.UserId();
+            var tutor = await db.Tutors.FirstOrDefaultAsync(t => t.UserId == userId);
+
+            if (userId == null || tutor == null)
+                return NotFound(new { message = "Tutor not found." });
+
+            if (string.Equals(tutor.Status, "Blocked", StringComparison.OrdinalIgnoreCase))
+                return StatusCode(403, new { message = "Your account is blocked. You cannot change courses." });
+
+            var course = await db.Courses.FirstOrDefaultAsync(c => c.CourseId == courseId);
+            var tutorCourse = await db.TutorCourses
+                .FirstOrDefaultAsync(tc => tc.TutorId == tutor.TutorId && tc.CourseId == courseId);
+            var rate = await db.TutorCourseRates
+                .FirstOrDefaultAsync(r => r.TutorId == tutor.TutorId && r.CourseId == courseId);
+
+            if (course == null || tutorCourse == null || rate == null ||
+                tutorCourse.GradeVerificationStatus == "Rejected")
+                return NotFound(new { message = "Add this subject before setting its levels." });
+
+            var result = await CheckLevels(course, tutor.TeachingMode, tutorCourse.Grade,
+                dto?.Levels ?? new List<TutorLevelRateDto>());
+
+            if (result.Error != null)
+                return BadRequest(new { message = result.Error });
+
+            // A level a student is waiting for cannot be dropped.
+            var waiting = await db.Requests
+                .Where(r => r.TutorId == tutor.TutorId && r.CourseId == courseId &&
+                            (r.Status == "Pending" || r.Status == "Queued"))
+                .Join(db.RequestGroups, r => r.RequestGroupId, g => (int?)g.RequestGroupId, (r, g) => g.Level)
+                .ToListAsync();
+            var needed = waiting.FirstOrDefault(l => l != null && !result.Levels.ContainsKey(l));
+
+            if (needed != null)
+                return BadRequest(new { message = $"A student request is waiting for the {needed} level. Answer it first." });
+
+            rate.HourlyRate = result.BaseRate;
+            FeeRangeHelper.ApplySnapshot(rate, course, (result.BaseMin, result.BaseMax));
+            await db.SetLevels(tutor.TutorId, courseId, result.Levels);
+            await db.SaveChangesAsync();
+
+            return Ok(new { success = true, message = "Levels saved." });
         }
 
         [Authorize]
@@ -2655,7 +2759,16 @@ namespace HouseofTutorAPI.Controllers
 
                     total_courses = courses.Count,
 
-                    courses = courses
+                    courses = courses,
+
+                    // Levels the tutor teaches, with the rate of each
+                    course_levels = (await db.LevelsFor(new[] { tutor.TutorId }))
+                        .Where(x => x.Key.TutorId == tutor.TutorId)
+                        .Select(x => new
+                        {
+                            course_id = x.Key.CourseId,
+                            levels = x.Value.Select(l => new { level = l.Level, hourly_rate = l.HourlyRate })
+                        })
                 });
             }
             catch (Exception ex)
@@ -3757,6 +3870,8 @@ namespace HouseofTutorAPI.Controllers
 
                     ParentRequestId = request.RequestId,
 
+                    MakeupForRequestId = request.MakeupForRequestId,
+
                     RequestDate = DateTime.Now,
 
                     LearningMode = request.LearningMode,
@@ -3984,6 +4099,8 @@ namespace HouseofTutorAPI.Controllers
                         "Preschedule",
 
                     ParentRequestId = request.RequestId,
+
+                    MakeupForRequestId = request.MakeupForRequestId,
 
                     RequestDate = DateTime.Now,
 
@@ -4225,6 +4342,8 @@ namespace HouseofTutorAPI.Controllers
                     RequestType = "Reschedule",
 
                     ParentRequestId = oldRequest.RequestId,
+
+                    MakeupForRequestId = oldRequest.MakeupForRequestId,
 
                     RequestDate = DateTime.Now,
 
@@ -4473,6 +4592,8 @@ namespace HouseofTutorAPI.Controllers
 
                     ParentRequestId = oldRequest.RequestId,
 
+                    MakeupForRequestId = oldRequest.MakeupForRequestId,
+
                     RequestDate = DateTime.Now,
 
                     LearningMode = oldRequest.LearningMode,
@@ -4604,6 +4725,19 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
+                // Attendance decides the fee, so it is marked first (that completes the class).
+                if (request.AttendanceRequired
+                    && !await db.IndividualClassAttendances.AnyAsync(a => a.RequestId == requestId)
+                    && !await db.HeldAsGroupClass(request))
+                {
+                    return BadRequest(new
+                    {
+                        success = false,
+                        attendance_required = true,
+                        message = "Mark the attendance of this class first."
+                    });
+                }
+
                 // STEP 4: Mark this individual class completed
                 request.Status = "Complete";
 
@@ -4643,7 +4777,10 @@ namespace HouseofTutorAPI.Controllers
 
                             r.Status != "Rejected" &&
 
-                            r.Status != "Rescheduled")
+                            r.Status != "Rescheduled" &&
+
+                            // a make-up does not add to the course's classes
+                            r.MakeupForRequestId == null)
                         .ToListAsync();
 
                     completedClasses = courseRequests
@@ -5174,6 +5311,9 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
+                // Before the fee is read: accepting unanswered records may create it.
+                await db.AutoAccept();
+
                 var fee = await db.FindEnrolmentFee(
                     request.StudentId,
                     tutor.TutorId,
@@ -5212,12 +5352,17 @@ namespace HouseofTutorAPI.Controllers
                         c.Status != "Rejected" &&
                         c.Status != "Expired" &&
                         c.Status != "Rescheduled" &&
+                        // cancelled because the study group ended
+                        !(c.StudyGroupId != null && c.Status == "Left") &&
                         !supersededIds.Contains(c.RequestId))
                     .ToList();
 
                 // Approved late cancellations are charged even if no class was held.
                 decimal lateCancellationFee =
                     await db.LateCancellationFees(classes.Select(c => c.RequestId));
+
+                // Classes shared by a study group are charged to its students instead.
+                var groupClassIds = await db.ChargedToGroup(liveClasses);
 
                 if (!liveClasses.Any() && lateCancellationFee == 0m)
                 {
@@ -5247,11 +5392,9 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
-                // STEP 6: Get hourly rate
-                var rate = await db.TutorCourseRates
-                    .FirstOrDefaultAsync(r =>
-                        r.TutorId == tutor.TutorId &&
-                        r.CourseId == request.CourseId);
+                // STEP 6: The rate agreed when the tutor accepted this booking
+                // (including the extended radius multiplier).
+                var rate = await db.CourseRate(enrolmentId, tutor.TutorId, request.StudentId, request.CourseId);
 
                 if (rate == null)
                 {
@@ -5261,61 +5404,31 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
-                // STEP 7: Calculate total hours
-                // Only classes that were actually held (Complete + live).
-                decimal totalHours = 0;
-
-                foreach (var cls in liveClasses.Where(c =>
-                    c.Status == "Complete"))
+                // STEP 7: Classes the attendance does not allow are free.
+                var blocker = await db.AttendanceBlocker(
+                    liveClasses.Where(c => c.Status == "Complete").ToList());
+                if (blocker != null)
                 {
-                    if (!ClassRules.TryClassTime(cls.Time, out var classStart, out var classEnd))
-                    {
-                        // Skipping it would leave the class out of the bill.
-                        return Conflict(new
-                        {
-                            message =
-                                $"The class on {cls.ClassDate:dd MMM yyyy} has an unreadable time. " +
-                                "Correct it before finalizing the course."
-                        });
-                    }
-
-                    totalHours += (decimal)(classEnd - classStart).TotalHours;
+                    return Conflict(new { message = "The course cannot be finalized yet: " + blocker });
                 }
 
-                // =====================================================
-                // EXTENDED TEACHING RADIUS - ACTUAL CHARGED FEE
-                //
-                // The fee is ALWAYS recalculated here, server-side, from the
-                // STORED tutor/student coordinates. The frontend never sends a
-                // fee. Visiting tutors who enabled "I Also Teach Outside My
-                // Radius" charge DOUBLE their normal hourly rate for a student
-                // whose location is outside the normal radius but within the
-                // agreed extended radius. Inside the normal radius the normal
-                // rate is charged - never double.
-                // =====================================================
+                decimal totalHours, totalFee;
+                try
+                {
+                    (totalHours, totalFee) = await db.EnrolmentCharge(request.StudentId, tutor.TutorId,
+                        request.CourseId, enrolmentId, classes, rate.Charged);
+                    if (fee != null) await db.EnsureCoversPayments(fee.FeeId, totalFee);
+                }
+                catch (BillingException ex)
+                {
+                    return Conflict(new { message = ex.Message });
+                }
 
+                // The frontend never sends a fee: rate and multiplier come from the database.
                 decimal normalHourlyRate = rate.HourlyRate;
-                decimal effectiveHourlyRate = normalHourlyRate;
-                decimal feeMultiplier = 1m;
-                bool extendedRadiusApplied = false;
-
-                if (tutor.TeachOutsideRadius)
-                {
-                    // 'student' was already loaded in STEP 2 above (full
-                    // entity, including stored coordinates).
-                    var radiusMatch = ExtendedRadiusPolicy.EvaluateMatch(
-                        tutor,
-                        student.Latitude,
-                        student.Longitude);
-
-                    feeMultiplier = ExtendedRadiusPolicy.GetFeeMultiplier(radiusMatch);
-                    effectiveHourlyRate = normalHourlyRate * feeMultiplier;
-                    extendedRadiusApplied =
-                        radiusMatch == RadiusMatchType.WithinExtendedRadius;
-                }
-
-                decimal totalFee = EarningsCalculator.Money(
-                    totalHours * effectiveHourlyRate + lateCancellationFee);
+                decimal feeMultiplier = rate.Multiplier;
+                decimal effectiveHourlyRate = rate.Charged;
+                bool extendedRadiusApplied = feeMultiplier > 1m;
 
                 // STEP 8: Completion is stored per student on the fee below.
                 // Tutor_Course is shared by all students of this tutor, so
@@ -5410,6 +5523,7 @@ namespace HouseofTutorAPI.Controllers
 
                     extended_radius_applied = extendedRadiusApplied,
                     late_cancellation_fee = lateCancellationFee,
+                    group_classes = groupClassIds.Count,
 
                     totalFee = totalFee,
 
@@ -6304,7 +6418,9 @@ namespace HouseofTutorAPI.Controllers
                         payment.PaymentId,
                         payment.FeeId,
                         Student = user.FullName,
-                        Course = course.CourseTitle,
+                        Course = fee.StudyGroup == null
+                            ? course.CourseTitle
+                            : course.CourseTitle + " (group: " + fee.StudyGroup.GroupName + ")",
                         payment.Amount,
                         payment.PaymentType,
                         payment.ParentStatus,
@@ -7151,6 +7267,18 @@ namespace HouseofTutorAPI.Controllers
         public string course_name { get; set; }
     }
 
+    public class TutorLevelRateDto
+    {
+        public string Level { get; set; } = "";
+
+        public decimal HourlyRate { get; set; }
+    }
+
+    public class SetCourseLevelsDto
+    {
+        public List<TutorLevelRateDto> Levels { get; set; } = new();
+    }
+
     public class AddTutorCoursesDto
     {
         public List<TutorCourseItemDto> Courses { get; set; }
@@ -7172,6 +7300,9 @@ namespace HouseofTutorAPI.Controllers
         public int? StudyYear { get; set; }
 
         public decimal HourlyRate { get; set; }
+
+        // Levels with a rate each; when empty, HourlyRate is the Beginner rate.
+        public List<TutorLevelRateDto>? Levels { get; set; }
 
         // Required only for programming subjects.
         public string? ProgrammingLanguage { get; set; }

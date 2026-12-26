@@ -18,7 +18,8 @@ public static class EnrolmentFees
         int studentId, int tutorId, int courseId, int? requestGroupId, CancellationToken ct = default)
     {
         var fees = db.StudentCourseFees.Where(f =>
-            f.StudentId == studentId && f.TutorId == tutorId && f.CourseId == courseId);
+            f.StudentId == studentId && f.TutorId == tutorId && f.CourseId == courseId
+            && f.StudyGroupId == null); // a study group fee is not the fee of an enrolment
 
         if (requestGroupId == null)
             return await fees.Where(f => f.RequestGroupId == null)
@@ -72,7 +73,7 @@ public static class EnrolmentFees
             .ToListAsync();
 
         var fees = await db.StudentCourseFees.AsNoTracking()
-            .Where(f => f.FinalizedAt != null
+            .Where(f => f.FinalizedAt != null && f.StudyGroupId == null
                         && (tutorId == null || f.TutorId == tutorId)
                         && (studentId == null || f.StudentId == studentId))
             .ToListAsync();

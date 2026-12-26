@@ -53,7 +53,7 @@ namespace HouseofTutorAPI.Controllers
                 if (fees.Count == 0) return false;
                 if (tutorId != null && fees.Any(f => f.TutorId == tutorId)) return true;
 
-                var mine = await db.ChildIds(userId);
+                var mine = await db.FeeChildIds(userId);
                 mine.AddRange(await db.Students.Where(s => s.UserId == userId).Select(s => s.StudentId).ToListAsync());
                 return fees.Any(f => mine.Contains(f.StudentId));
             }

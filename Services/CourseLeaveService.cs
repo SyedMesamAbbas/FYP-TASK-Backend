@@ -151,8 +151,16 @@ public sealed class CourseLeaveService
                             !supersededRequestIds.Contains(r.RequestId))
                 .ToList();
 
+            // Classes shared by a study group are charged to its students instead.
+            var groupClassIds = await _db.ChargedToGroup(completedRequests, cancellationToken);
+
+            // Classes the attendance does not allow are free.
+            var freeClassIds = await _db.FreeClassIds(
+                completedRequests.Select(r => r.RequestId).ToList(), cancellationToken);
+
             decimal totalHours = 0m;
-            foreach (var completedRequest in completedRequests)
+            foreach (var completedRequest in completedRequests.Where(r =>
+                         !groupClassIds.Contains(r.RequestId) && !freeClassIds.Contains(r.RequestId)))
             {
                 if (!TryGetClassHours(completedRequest.Time, out var classHours))
                 {
@@ -167,40 +175,15 @@ public sealed class CourseLeaveService
             decimal hourlyRate = 0m;
             if (completedRequests.Count > 0)
             {
-                var rate = await _db.TutorCourseRates
-                    .FirstOrDefaultAsync(
-                        r => r.TutorId == assignedTutorId.Value && r.CourseId == group.CourseId,
-                        cancellationToken);
+                // The rate agreed when the tutor accepted this booking
+                // (including the extended radius multiplier).
+                var rate = await _db.CourseRate(group.RequestGroupId, assignedTutorId.Value, group.StudentId,
+                    group.CourseId, cancellationToken);
 
                 if (rate is null)
                     throw new CourseLeaveException(409, "The Tutor's hourly rate is missing. No leave changes were saved.");
 
-                hourlyRate = rate.HourlyRate;
-
-                // EXTENDED TEACHING RADIUS: the settlement uses the same
-                // server-side fee rule as the search screen and the
-                // mark-course-done fee. When the Visiting tutor enabled
-                // "I Also Teach Outside My Radius" and this student's stored
-                // location is outside the normal radius but within the
-                // extended radius, the agreed DOUBLE hourly rate is charged.
-                // Inside the normal radius: normal rate.
-                var assignedTutor = await _db.Tutors
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(
-                        t => t.TutorId == assignedTutorId.Value,
-                        cancellationToken);
-
-                if (assignedTutor != null && assignedTutor.TeachOutsideRadius)
-                {
-                    var radiusMatch = ExtendedRadiusPolicy.EvaluateMatch(
-                        assignedTutor,
-                        student.Latitude,
-                        student.Longitude);
-
-                    hourlyRate = ExtendedRadiusPolicy.ApplyFeeMultiplier(
-                        hourlyRate,
-                        radiusMatch);
-                }
+                hourlyRate = rate.Charged;
             }
 
             // Store money to cents. The basis is only completed request rows;
@@ -209,10 +192,15 @@ public sealed class CourseLeaveService
             totalHours = decimal.Round(totalHours, 2, MidpointRounding.AwayFromZero);
             var lateCancellationFee = await _db.LateCancellationFees(
                 assignedRequests.Select(r => r.RequestId), cancellationToken);
-            var payableAmount = decimal.Round(
+            var adjustment = await _db.TutorReplacementRequests.AsNoTracking()
+                .Where(r => r.StudentId == group.StudentId && r.AssignedTutorId == assignedTutorId.Value
+                            && r.CourseId == group.CourseId && r.RequestGroupId == group.RequestGroupId
+                            && r.FinancialStatus == "Approved")
+                .SumAsync(r => (decimal?)r.FeeDifference, cancellationToken) ?? 0m;
+            var payableAmount = Math.Max(0m, decimal.Round(
                 totalHours * hourlyRate + lateCancellationFee,
                 2,
-                MidpointRounding.AwayFromZero);
+                MidpointRounding.AwayFromZero) + adjustment);
 
             var fee = await _db.FindEnrolmentFee(
                 group.StudentId, assignedTutorId.Value, group.CourseId, group.RequestGroupId, cancellationToken);

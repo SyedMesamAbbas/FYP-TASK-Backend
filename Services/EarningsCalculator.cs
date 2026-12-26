@@ -72,10 +72,14 @@ public static class EarningsCalculator
             var rate = rateByKey.GetValueOrDefault((key.TutorId, key.CourseId));
 
             // Fees that name their enrolment first, so older ones cannot take their classes.
-            var keyFees = feesByKey[key].OrderBy(f => f.RequestGroupId == null).ThenBy(f => f.FeeId).ToList();
+            var keyFees = feesByKey[key].OrderBy(f => !f.IsGroupFee).ThenBy(f => f.RequestGroupId == null)
+                .ThenBy(f => f.FeeId).ToList();
+            var lastCourseFee = keyFees.LastOrDefault(f => !f.IsGroupFee);
             foreach (var fee in keyFees)
             {
-                var billed = fee.RequestGroupId != null
+                // A group fee is one amount; its classes are not booked classes of this student.
+                var billed = fee.IsGroupFee ? new List<ClassRecord>()
+                    : fee.RequestGroupId != null
                     ? open.Where(c => c.RequestGroupId == fee.RequestGroupId).ToList()
                     : BilledByDate(open, fee);
                 open = open.Except(billed).ToList();
@@ -103,16 +107,16 @@ public static class EarningsCalculator
                 }
 
                 // Classes held but not billed yet share the payments of the latest fee.
-                if (fee == keyFees[^1]) lines.AddRange(Unbilled(open, fee.FeeId));
+                if (fee == lastCourseFee) lines.AddRange(Unbilled(open, fee.FeeId));
                 lines = lines.OrderBy(l => l.ClassDate).ThenBy(l => l.RequestId).ToList();
                 ledger.Lines.AddRange(lines);
                 Allocate(ledger, key, lines, paymentsByFee[fee.FeeId].ToList());
             }
 
-            if (keyFees.Count == 0) ledger.Lines.AddRange(Unbilled(open, null));
+            if (lastCourseFee == null) ledger.Lines.AddRange(Unbilled(open, null));
 
             IEnumerable<EarningLine> Unbilled(List<ClassRecord> rows, int? feeId) => rows
-                .Select(c => Line(key, feeId, c, Money(DurationMinutes(c.Time) / 60m * rate), false));
+                .Select(c => Line(key, feeId, c, Money(DurationMinutes(c.Time) / 60m * (c.AgreedRate ?? rate)), false));
         }
 
         foreach (var line in ledger.Lines.Where(l => l.Status == null!)) line.Status = Pending;
@@ -200,7 +204,7 @@ public static class EarningsCalculator
     }
 
     /// <summary>Splits a total by weight to the cent; parts always add up to the total.</summary>
-    private static List<decimal> Split(decimal total, List<int> weights)
+    public static List<decimal> Split(decimal total, List<int> weights)
     {
         if (weights.Sum() == 0) weights = weights.Select(_ => 1).ToList();
         decimal sum = weights.Sum(), running = 0, assigned = 0;
@@ -288,10 +292,14 @@ public static class EarningsCalculator
 }
 
 public sealed record ClassRecord(int RequestId, int TutorId, int StudentId, int CourseId, int? RequestGroupId,
-    DateOnly? ClassDate, string? Time, string? Status, int? ParentRequestId);
+    DateOnly? ClassDate, string? Time, string? Status, int? ParentRequestId)
+{
+    /// <summary>The rate agreed for the booking of this class; null = use the tutor's current rate.</summary>
+    public decimal? AgreedRate { get; init; }
+}
 
 public sealed record FeeRecord(int FeeId, int TutorId, int StudentId, int CourseId, decimal TotalFee, DateTime? CreatedDate,
-    int? RequestGroupId = null);
+    int? RequestGroupId = null, bool IsGroupFee = false);
 
 /// <summary>ReviewedDate is already converted to Pakistan time.</summary>
 public sealed record PaymentRecord(int PaymentId, int FeeId, decimal Amount, DateTime? PaymentDate,

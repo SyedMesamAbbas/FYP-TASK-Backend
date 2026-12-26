@@ -51,6 +51,16 @@ public partial class IndividualClassAttendance
 
     public DateTime? UpdatedDate { get; set; }
 
+    /// <summary>Present | Absent: whether the tutor held the class.</summary>
+    public string TutorStatus { get; set; } = "Present";
+
+    /// <summary>Admin's final decision or correction of this record.</summary>
+    public int? AdminUserId { get; set; }
+
+    public string? AdminNote { get; set; }
+
+    public DateTime? AdminDate { get; set; }
+
     public virtual Request Request { get; set; } = null!;
 
     public virtual ICollection<IndividualClassTopic> Topics { get; set; } = new List<IndividualClassTopic>();

@@ -187,6 +187,7 @@ public static class AttendanceReports
             m.StartTime,
             m.EndTime,
             m.Status,
+            m.TutorStatus,
             m.Remarks,
             RoomName = rooms.FirstOrDefault(r => r.StudyGroupId == m.StudyGroupId &&
                 r.ClassDate == m.ClassDate && r.StartTime == m.StartTime)?.RoomName,

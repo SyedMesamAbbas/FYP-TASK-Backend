@@ -13,7 +13,13 @@ namespace HouseofTutorAPI.Controllers
     public class MakeupClassController : ControllerBase
     {
         private readonly HouseofTutorContext db;
-        public MakeupClassController(HouseofTutorContext _db) => db = _db;
+        private readonly NotificationService notifications;
+
+        public MakeupClassController(HouseofTutorContext _db, NotificationService _notifications)
+        {
+            db = _db;
+            notifications = _notifications;
+        }
 
         private ObjectResult NotNonVisiting() => StatusCode(403,
             new { message = "Make-up classes are only available to approved Non-Visiting tutors." });
@@ -140,6 +146,8 @@ namespace HouseofTutorAPI.Controllers
 
                 var group = await OwnGroup(dto.StudyGroupId, tutor.TutorId);
                 if (group == null) return NotFound(new { message = "Study group not found." });
+                if (group.Ended())
+                    return BadRequest(new { message = "This group has ended, so no make-up class can be added." });
 
                 var missed = (await Outstanding(group))
                     .Where(m => topicIds.Contains(m.TopicId) && studentIds.Contains(m.StudentId)).ToList();
@@ -215,7 +223,8 @@ namespace HouseofTutorAPI.Controllers
                 await db.NotifyStudentsAndParents(studentIds, "MakeupScheduled", $"Make-up class: {courseTitle}",
                     $"{courseTitle} make-up class on {dto.ClassDate:ddd, dd MMM yyyy}, {dto.StartTime:HH\\:mm}-{dto.EndTime:HH\\:mm}" +
                     (room != null ? $" in {room.RoomName}" : "") +
-                    $". Topics: {string.Join(", ", topicIds.Select(id => topicNames[id]))}.",
+                    $". The price is shared by the students who attend." +
+                    $" Topics: {string.Join(", ", topicIds.Select(id => topicNames[id]))}.",
                     makeup.MakeupClassId);
                 await db.SaveChangesAsync();
                 await transaction.CommitAsync();
@@ -263,17 +272,77 @@ namespace HouseofTutorAPI.Controllers
                 return BadRequest(new { message = "Mark attendance exactly once for every student in this class." });
             if (entries.Any(e => AttendanceRules.NormalizeStatus(e.Status) == null))
                 return BadRequest(new { message = "Attendance must be Present, Absent, Late or Excused." });
+            var tutorStatus = (dto.TutorStatus ?? "Present").Trim().ToLowerInvariant() == "absent" ? "Absent" : "Present";
 
-            foreach (var student in required)
-                student.AttendanceStatus = AttendanceRules.NormalizeStatus(
-                    entries.First(e => e.StudentId == student.StudentId).Status);
+            var submittedAt = DateTime.UtcNow;
+            var awaitingVerification = new List<MakeupClassStudent>();
+            try
+            {
+                // Serializable: attendance saved at the same moment is either billed or refused.
+                await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+                if (await db.StudyGroups.AnyAsync(g => g.StudyGroupId == makeup.StudyGroupId
+                        && (g.Status == "Completed" || g.Status == "Cancelled")))
+                    return BadRequest(new { message = "This group has ended, so its attendance can no longer be changed." });
+                if (await db.MakeupClassStudents.AnyAsync(s => s.MakeupClassId == id
+                        && (s.GroupFeeId == GroupBilling.Waived
+                            || db.StudentCourseFees.Any(f => f.FeeId == s.GroupFeeId && f.FinalizedAt != null))))
+                    return BadRequest(new { message = "This class has already been billed and cannot be changed." });
+                if (required.Any(s => s.AdminDate != null && (makeup.TutorStatus != tutorStatus
+                        || AttendanceRules.NormalizeStatus(entries.First(e => e.StudentId == s.StudentId).Status)
+                            != s.AttendanceStatus)))
+                    return Conflict(new { message = "The Admin has decided a record of this class, so it can no longer be changed." });
+                bool tutorChanged = makeup.TutorStatus != tutorStatus;
+                makeup.TutorStatus = tutorStatus;
 
-            await using var transaction = await db.Database.BeginTransactionAsync();
-            makeup.Status = "Completed";
-            await db.SetRoomBookingStatus(makeup, "Completed");
-            await db.SaveChangesAsync();
-            await db.ReleaseUnneededMakeups(makeup.CourseId, required.Select(s => s.StudentId).ToList());
-            await transaction.CommitAsync();
+                // The price is saved once; make-ups held before prices existed stay free.
+                if (makeup.Status == "Scheduled")
+                    makeup.SessionPrice = await db.SessionPrice(makeup.StudyGroupId, makeup.TutorId, makeup.CourseId,
+                        makeup.StartTime, makeup.EndTime);
+
+                foreach (var student in required)
+                {
+                    var status = AttendanceRules.NormalizeStatus(
+                        entries.First(e => e.StudentId == student.StudentId).Status)!;
+                    // Only a real change has to be verified again.
+                    if (student.AttendanceStatus == status && !tutorChanged) continue;
+                    student.AttendanceStatus = status;
+                    student.VerificationStatus = "Pending";
+                    student.RejectionReason = null;
+                    student.SubmittedDate = submittedAt;
+                    student.VerifiedDate = null;
+                    awaitingVerification.Add(student);
+                }
+
+                makeup.Status = "Completed";
+                await db.SetRoomBookingStatus(makeup, "Completed");
+                await db.SaveChangesAsync();
+                await db.ReleaseUnneededMakeups(makeup.CourseId, required.Select(s => s.StudentId).ToList());
+                await db.RecalculateGroup(makeup.StudyGroupId);
+                await transaction.CommitAsync();
+            }
+            catch (BillingException ex)
+            {
+                return Conflict(new { message = ex.Message });
+            }
+            catch (Exception ex) when (ex is DbUpdateException || ex.InnerException is DbUpdateException
+                                       || (ex.InnerException?.Message ?? ex.Message)
+                                           .Contains("deadlock", StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(new { message = "Another change happened at the same time. Please try again." });
+            }
+
+            var course = await db.Courses.Where(c => c.CourseId == makeup.CourseId)
+                .Select(c => c.CourseTitle).FirstOrDefaultAsync() ?? "your course";
+            foreach (var student in awaitingVerification)
+            {
+                var studentUserId = await db.Students.Where(s => s.StudentId == student.StudentId)
+                    .Select(s => s.UserId).FirstOrDefaultAsync();
+                if (studentUserId is not int userId) continue;
+                await notifications.TryCreateAsync(userId, "AttendanceSubmitted", "Attendance submitted",
+                    $"Your tutor marked you {student.AttendanceStatus} and themselves {makeup.TutorStatus} in the {course} make-up class on {makeup.ClassDate:dd MMM yyyy}. Please accept or reject this attendance.",
+                    $"attendance:submitted:makeup:{student.MakeupStudentId}:{userId}:{submittedAt:yyyyMMddHHmmssfff}",
+                    actionRoute: "StudentAttendanceVerify", actionId: student.MakeupStudentId);
+            }
 
             return Ok(new { message = "Make-up attendance saved." });
         }

@@ -556,6 +556,24 @@ namespace HouseofTutorAPI.Controllers
                         minRate = c.AdminSetMinHourlyRate,
                         maxRate = c.AdminSetMaxHourlyRate,
 
+                        visitingMinRate = c.VisitingAdminSetMinHourlyRate,
+                        visitingMaxRate = c.VisitingAdminSetMaxHourlyRate,
+                        nonVisitingMinRate = c.NonVisitingAdminSetMinHourlyRate,
+                        nonVisitingMaxRate = c.NonVisitingAdminSetMaxHourlyRate,
+
+                        // Medium and Advanced ranges (Beginner is the range above)
+                        levelRanges = db.CourseLevelRanges
+                            .Where(l => l.CourseId == c.CourseId)
+                            .Select(l => new
+                            {
+                                level = l.Level,
+                                visitingMinRate = l.VisitingMinHourlyRate,
+                                visitingMaxRate = l.VisitingMaxHourlyRate,
+                                nonVisitingMinRate = l.NonVisitingMinHourlyRate,
+                                nonVisitingMaxRate = l.NonVisitingMaxHourlyRate
+                            })
+                            .ToList(),
+
                         // Programming subject or not
                         isProgramming = c.IsProgramming,
 
@@ -653,6 +671,12 @@ namespace HouseofTutorAPI.Controllers
                     {
                         message = "Classes per week must be greater than zero."
                     });
+                }
+
+                var topicError = TopicWriter.Validate(dto.Topics);
+                if (topicError != null)
+                {
+                    return BadRequest(new { message = topicError });
                 }
 
                 string courseTitle = dto.CourseTitle.Trim();
@@ -774,6 +798,13 @@ namespace HouseofTutorAPI.Controllers
 
                     await db.SaveChangesAsync();
 
+                    var levelError = await SaveLevelRanges(course, dto.LevelRanges);
+
+                    if (levelError != null)
+                    {
+                        return BadRequest(new { message = levelError });
+                    }
+
                     courseCreated = true;
                 }
                 else
@@ -829,6 +860,9 @@ namespace HouseofTutorAPI.Controllers
                     course.StandardDurationWeeks *
                     course.StandardClassesPerWeek;
 
+                int topicsAdded = await TopicWriter.Add(db, course.CourseId, dto.Topics);
+                await db.SaveChangesAsync();
+
                 await transaction.CommitAsync();
 
                 // =========================================
@@ -839,7 +873,8 @@ namespace HouseofTutorAPI.Controllers
                 {
                     success = true,
 
-                    message = "Course added successfully.",
+                    message = "Course added successfully."
+                              + (topicsAdded > 0 ? $" {topicsAdded} topic(s) saved." : ""),
 
                     courseCreated = courseCreated,
 
@@ -940,6 +975,12 @@ namespace HouseofTutorAPI.Controllers
                     {
                         message = "Subject not found."
                     });
+                }
+
+                var topicError = TopicWriter.Validate(dto.Topics);
+                if (topicError != null)
+                {
+                    return BadRequest(new { message = topicError });
                 }
 
                 string courseTitle = dto.CourseTitle.Trim();
@@ -1143,6 +1184,15 @@ namespace HouseofTutorAPI.Controllers
                 // 7. SAVE CHANGES
                 // =========================================
 
+                var levelRangeError = await SaveLevelRanges(course, dto.LevelRanges);
+
+                if (levelRangeError != null)
+                {
+                    return BadRequest(new { message = levelRangeError });
+                }
+
+                int topicsAdded = await TopicWriter.Add(db, courseId, dto.Topics);
+
                 await db.SaveChangesAsync();
 
                 await transaction.CommitAsync();
@@ -1159,7 +1209,8 @@ namespace HouseofTutorAPI.Controllers
                 {
                     success = true,
 
-                    message = "Subject updated successfully.",
+                    message = "Subject updated successfully."
+                              + (topicsAdded > 0 ? $" {topicsAdded} topic(s) saved." : ""),
 
                     courseId = course.CourseId,
 
@@ -1309,12 +1360,14 @@ namespace HouseofTutorAPI.Controllers
                              ? rate.AdminSetMaxHourlyRate
                              : null,
                             is_completed = db.StudentCourseFees.Any(f => f.TutorId == tc.TutorId && f.CourseId == tc.CourseId &&
-                                f.FinalizedAt != null && (f.RequestGroup == null || f.RequestGroup.Status != "Left")),
+                                f.FinalizedAt != null && f.StudyGroupId == null && (f.RequestGroup == null || f.RequestGroup.Status != "Left")),
                             completed_date = db.StudentCourseFees.Where(f => f.TutorId == tc.TutorId && f.CourseId == tc.CourseId &&
-                                f.FinalizedAt != null && (f.RequestGroup == null || f.RequestGroup.Status != "Left"))
+                                f.FinalizedAt != null && f.StudyGroupId == null && (f.RequestGroup == null || f.RequestGroup.Status != "Left"))
                                 .Max(f => f.FinalizedAt)
                         }
                     ).ToListAsync();
+
+                    var levels = await db.LevelsFor(new[] { tutor.TutorId });
 
                     result.Add(new
                     {
@@ -1327,7 +1380,20 @@ namespace HouseofTutorAPI.Controllers
 
                         total_courses = courses.Count,
 
-                        courses = courses
+                        courses = courses.Select(c => new
+                        {
+                            c.tutor_id,
+                            c.course_id,
+                            c.course_name,
+                            c.grade,
+                            c.hourly_rate,
+                            c.admin_set_min_hourly_rate,
+                            c.admin_set_max_hourly_rate,
+                            c.is_completed,
+                            c.completed_date,
+                            levels = levels.GetValueOrDefault((c.tutor_id, c.course_id))?
+                                .Select(l => new { level = l.Level, hourly_rate = l.HourlyRate })
+                        })
                     });
                 }
 
@@ -1340,6 +1406,53 @@ namespace HouseofTutorAPI.Controllers
                     message = ex.Message
                 });
             }
+        }
+
+        /// <summary>
+        /// Saves the Medium and Advanced ranges of a subject. A value not supplied keeps the
+        /// stored one; a level with no stored range starts as a copy of the Beginner range.
+        /// </summary>
+        private async Task<string?> SaveLevelRanges(Course course, List<LevelRangeDTO>? supplied)
+        {
+            if (supplied != null && supplied.Any(r => CourseLevels.Normalize(r.Level) is null or CourseLevels.Beginner))
+                return "Level ranges can only be given for Medium and Advanced.";
+
+            var visiting = FeeRangeHelper.EffectiveVisitingRange(course);
+            var nonVisiting = FeeRangeHelper.EffectiveNonVisitingRange(course);
+            var stored = await db.CourseLevelRanges.Where(r => r.CourseId == course.CourseId).ToListAsync();
+
+            foreach (var level in new[] { CourseLevels.Medium, CourseLevels.Advanced })
+            {
+                var dto = supplied?.FirstOrDefault(r => CourseLevels.Normalize(r.Level) == level);
+                var row = stored.FirstOrDefault(r => r.Level == level);
+                if (dto == null && row != null) continue;
+
+                decimal? visitingMin = dto?.VisitingMinRate ?? row?.VisitingMinHourlyRate ?? visiting?.Min;
+                decimal? visitingMax = dto?.VisitingMaxRate ?? row?.VisitingMaxHourlyRate ?? visiting?.Max;
+                decimal? nonVisitingMin = dto?.NonVisitingMinRate ?? row?.NonVisitingMinHourlyRate ?? nonVisiting?.Min;
+                decimal? nonVisitingMax = dto?.NonVisitingMaxRate ?? row?.NonVisitingMaxHourlyRate ?? nonVisiting?.Max;
+
+                if (dto != null)
+                {
+                    var error = FeeRangeHelper.ValidateFeeRanges(null, null,
+                        visitingMin, visitingMax, nonVisitingMin, nonVisitingMax);
+                    if (error != null) return $"{level}: {error}";
+                }
+
+                if (row == null)
+                {
+                    row = new CourseLevelRange { CourseId = course.CourseId, Level = level };
+                    db.CourseLevelRanges.Add(row);
+                }
+
+                row.VisitingMinHourlyRate = visitingMin;
+                row.VisitingMaxHourlyRate = visitingMax;
+                row.NonVisitingMinHourlyRate = nonVisitingMin;
+                row.NonVisitingMaxHourlyRate = nonVisitingMax;
+            }
+
+            await db.SaveChangesAsync();
+            return null;
         }
 
         private static string? RateProblem(decimal min, decimal max) =>
@@ -1813,6 +1926,8 @@ namespace HouseofTutorAPI.Controllers
                     .OrderByDescending(e => e.EvidenceId)
                     .ToListAsync();
 
+                var levels = await db.LevelsFor(evidences.Select(e => e.TutorId).Distinct().ToList());
+
                 var result = evidences.Select(e =>
                 {
                     string path = e.FilePath ?? "";
@@ -1839,7 +1954,9 @@ namespace HouseofTutorAPI.Controllers
                         grade = e.TutorCourse?.Grade,
                         institute = e.TutorCourse?.Institute,
                         lab_completed = e.TutorCourse?.LabCompleted,
-                        grade_verification_status = e.TutorCourse?.GradeVerificationStatus
+                        grade_verification_status = e.TutorCourse?.GradeVerificationStatus,
+                        levels = levels.GetValueOrDefault((e.TutorId, e.CourseId))?
+                            .Select(l => new { level = l.Level, hourly_rate = l.HourlyRate })
                     };
                 }).ToList();
 
@@ -2826,9 +2943,23 @@ namespace HouseofTutorAPI.Controllers
 }
 
 
+/// <summary>Fee ranges of one level (Medium or Advanced).</summary>
+public class LevelRangeDTO
+{
+    public string Level { get; set; } = "";
+    public decimal? VisitingMinRate { get; set; }
+    public decimal? VisitingMaxRate { get; set; }
+    public decimal? NonVisitingMinRate { get; set; }
+    public decimal? NonVisitingMaxRate { get; set; }
+}
+
 public class AddSubjectDTO
 {
     public string CourseTitle { get; set; }
+
+    public List<HouseofTutorAPI.Controllers.TopicInputDto>? Topics { get; set; }
+
+    public List<LevelRangeDTO>? LevelRanges { get; set; }
 
     // Legacy pair — kept for backward compatibility (old app versions).
     // New Flutter app sends legacy = Non-Visiting pair.
@@ -2859,6 +2990,10 @@ public class AddSubjectDTO
 public class UpdateSubjectDTO
 {
     public string CourseTitle { get; set; }
+
+    public List<HouseofTutorAPI.Controllers.TopicInputDto>? Topics { get; set; }
+
+    public List<LevelRangeDTO>? LevelRanges { get; set; }
 
     // Legacy pair — kept for backward compatibility (old app versions).
     public decimal? MinRate { get; set; }

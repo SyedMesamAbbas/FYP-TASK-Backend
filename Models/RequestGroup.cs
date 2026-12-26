@@ -17,6 +17,9 @@ public partial class RequestGroup
 
     public int? CurrentRequestId { get; set; }
 
+    /// <summary>Beginner, Medium or Advanced; null for bookings made before levels.</summary>
+    public string? Level { get; set; }
+
     public virtual Course Course { get; set; } = null!;
 
     public virtual RequestCoursePlan? RequestCoursePlan { get; set; }

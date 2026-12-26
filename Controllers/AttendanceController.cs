@@ -206,6 +206,10 @@ namespace HouseofTutorAPI.Controllers
             {
                 return await SaveClass(groupId, classId, dto);
             }
+            catch (BillingException ex)
+            {
+                return Conflict(new { message = ex.Message });
+            }
             catch (Exception ex) when (ex is DbUpdateException || ex.InnerException is DbUpdateException
                                        || (ex.InnerException?.Message ?? ex.Message)
                                            .Contains("deadlock", StringComparison.OrdinalIgnoreCase))
@@ -220,8 +224,8 @@ namespace HouseofTutorAPI.Controllers
             if (tutor == null) return NotNonVisiting();
             var group = await OwnGroup(groupId, tutor.TutorId);
             if (group == null) return NotFound(new { message = "Study group not found." });
-            if (classId == null && (group.Status == "Cancelled" || group.Status == "Completed"))
-                return BadRequest(new { message = $"This group is {group.Status.ToLower()}." });
+            if (group.Status == "Cancelled" || group.Status == "Completed")
+                return BadRequest(new { message = $"This group is {group.Status.ToLower()}, so its attendance can no longer be changed." });
 
             if (dto.ClassDate == default) return BadRequest(new { message = "Class date is required." });
             if (dto.ClassDate > PakistanTime.Today())
@@ -231,12 +235,21 @@ namespace HouseofTutorAPI.Controllers
             if ((dto.Remarks?.Length ?? 0) > 500)
                 return BadRequest(new { message = "Remarks can be at most 500 characters." });
 
+            var tutorStatus = TutorStatusOf(dto.TutorStatus);
+            if (tutorStatus == null)
+                return BadRequest(new { message = "Your own attendance must be Present or Absent." });
+
             GroupClass? existing = null;
             if (classId != null)
             {
                 existing = await db.GroupClasses.Include(c => c.Topics).Include(c => c.Attendance)
                     .FirstAsync(c => c.GroupClassId == classId);
                 if (existing.TutorId != tutor.TutorId) return NotFound(new { message = "Class not found." });
+                if (dto.ClassDate != existing.ClassDate || dto.StartTime != existing.StartTime
+                                                        || dto.EndTime != existing.EndTime)
+                    return BadRequest(new { message = "The date and time of a saved class cannot be changed." });
+                if (await InFinalFee(existing.Attendance.Select(a => a.GroupFeeId).ToList()))
+                    return BadRequest(new { message = "This class has already been billed and cannot be changed." });
             }
 
             var topicIds = dto.TopicIds?.Distinct().ToList() ?? new();
@@ -267,13 +280,50 @@ namespace HouseofTutorAPI.Controllers
             if (entries.Any(e => (e.Remarks?.Length ?? 0) > 300))
                 return BadRequest(new { message = "Student remarks can be at most 300 characters." });
 
-            if (existing == null && !(await db.ScheduledClasses(group)).Any(s =>
-                    s.ClassDate == dto.ClassDate && s.StartTime == dto.StartTime && s.EndTime == dto.EndTime))
+            var booked = (await db.ScheduledClasses(group)).FirstOrDefault(s =>
+                s.ClassDate == dto.ClassDate && s.StartTime == dto.StartTime && s.EndTime == dto.EndTime);
+            if (existing == null && booked == null)
                 return BadRequest(new { message = "Select one of this group's scheduled classes." });
+
+            // The class is one of the creator's booked classes. Once their course is billed, it must
+            // not move between their own fee and the group's fees.
+            // The price is saved once, so a later change of the rate does not change this class.
+            var price = existing != null
+                ? existing.SessionPrice
+                : await db.SessionPrice(groupId, tutor.TutorId, group.CourseId, dto.StartTime, dto.EndTime);
+            // Students who joined the group after this class are never charged for it.
+            var joinedLater = existing != null
+                ? existing.Attendance.Where(a => a.GroupFeeId == GroupBilling.JoinedLater).Select(a => a.StudentId).ToList()
+                : (await db.StudyGroupMembers
+                    .Where(m => m.StudyGroupId == groupId && m.Status == "Active" && m.JoinedDate != null)
+                    .Select(m => new { m.StudentId, m.JoinedDate }).ToListAsync())
+                    .Where(m => DateOnly.FromDateTime(m.JoinedDate!.Value) > dto.ClassDate)
+                    .Select(m => m.StudentId).ToList();
+
+            bool priced = price != null && existing?.ChargedIndividually != true;
+            // What the Admin decided stays as it is.
+            if (existing != null && existing.Attendance.Where(a => a.AdminDate != null).Any(a =>
+                    existing.TutorStatus != tutorStatus || entries.Any(e => e.StudentId == a.StudentId
+                        && AttendanceRules.NormalizeStatus(e.Status) != a.AttendanceStatus)))
+                return Conflict(new { message = "The Admin has decided a record of this class, so it can no longer be changed." });
+
+            bool wasShared = existing != null && priced && existing.TutorStatus != "Absent" && existing.Attendance.Any(a =>
+                AttendanceRules.Attended(a.AttendanceStatus) && !joinedLater.Contains(a.StudentId));
+            bool willBeShared = priced && tutorStatus != "Absent" && entries.Any(e =>
+                AttendanceRules.Attended(AttendanceRules.NormalizeStatus(e.Status)) && !joinedLater.Contains(e.StudentId));
+            if (booked != null && wasShared != willBeShared && await db.CourseAlreadyBilled(booked.RequestId))
+                return Conflict(new { message = "The course of the student who booked this class is already finalized, so this change would charge the class wrongly." });
 
             // Serializable: a double-submitted form cannot create the same class twice.
             await using var transaction =
                 await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+
+            // Checked again inside the transaction: a student may have been billed meanwhile.
+            if (existing != null && await InFinalFee(await db.GroupClassAttendances
+                    .Where(a => a.GroupClassId == classId).Select(a => a.GroupFeeId).ToListAsync())
+                || await db.StudyGroups.AnyAsync(g => g.StudyGroupId == groupId
+                    && (g.Status == "Completed" || g.Status == "Cancelled")))
+                return Conflict(new { message = "This class has already been billed and cannot be changed." });
 
             var clash = await db.ClassClash(tutor.TutorId, dto.ClassDate, dto.StartTime, dto.EndTime,
                 ignoreGroupClassId: classId);
@@ -285,12 +335,15 @@ namespace HouseofTutorAPI.Controllers
                 TutorId = tutor.TutorId,
                 CourseId = group.CourseId,
                 Status = "Completed",
+                SessionPrice = price,
                 CreatedDate = DateTime.Now
             };
             groupClass.ClassDate = dto.ClassDate;
             groupClass.StartTime = dto.StartTime;
             groupClass.EndTime = dto.EndTime;
             groupClass.Remarks = dto.Remarks?.Trim();
+            bool tutorChanged = existing != null && existing.TutorStatus != tutorStatus;
+            groupClass.TutorStatus = tutorStatus;
             if (existing == null) db.GroupClasses.Add(groupClass);
 
             foreach (var removed in groupClass.Topics.Where(t => !topicIds.Contains(t.TopicId)).ToList())
@@ -310,7 +363,11 @@ namespace HouseofTutorAPI.Controllers
                 bool isNew = record == null;
                 if (record == null)
                 {
-                    record = new GroupClassAttendance { StudentId = entry.StudentId };
+                    record = new GroupClassAttendance
+                    {
+                        StudentId = entry.StudentId,
+                        GroupFeeId = joinedLater.Contains(entry.StudentId) ? GroupBilling.JoinedLater : null
+                    };
                     groupClass.Attendance.Add(record);
                 }
 
@@ -319,7 +376,7 @@ namespace HouseofTutorAPI.Controllers
 
                 // Only a real change starts a new verification round, so re-saving an
                 // unchanged form never spams the student with notifications.
-                bool changed = isNew || topicsChanged
+                bool changed = isNew || topicsChanged || tutorChanged
                                || record.AttendanceStatus != status
                                || (record.Remarks ?? string.Empty) != (remarks ?? string.Empty);
 
@@ -339,6 +396,7 @@ namespace HouseofTutorAPI.Controllers
 
             await db.SaveChangesAsync();
             await db.ReleaseUnneededMakeups(group.CourseId, expected);
+            await db.RecalculateGroup(groupId);
             await transaction.CommitAsync();
 
             // In-app notifications only; a notification failure never fails the save.
@@ -350,7 +408,7 @@ namespace HouseofTutorAPI.Controllers
                 await NotifySafely(() => NotifyAttendanceSubmitted("group", record.AttendanceId,
                     record.StudentId, group.CourseId, title, groupClass.ClassDate, record.AttendanceStatus,
                     topicIds.Select(id => topicNames.GetValueOrDefault(id, "Topic")),
-                    record.SubmittedDate ?? submittedAt));
+                    record.SubmittedDate ?? submittedAt, groupClass.TutorStatus));
             }
 
             return Ok(new
@@ -360,6 +418,46 @@ namespace HouseofTutorAPI.Controllers
                 pendingVerification = awaitingVerification.Count,
                 verificationStatus = "Pending"
             });
+        }
+
+        /// <summary>The classes that make up one fee, for the people concerned.</summary>
+        [Authorize(Roles = "Student,Parent")]
+        [HttpGet("fee-classes/{feeId:int}")]
+        public async Task<IActionResult> FeeClasses(int feeId)
+        {
+            var fee = await db.StudentCourseFees.AsNoTracking().FirstOrDefaultAsync(f => f.FeeId == feeId);
+            if (fee == null) return NotFound(new { message = "Fee not found." });
+            bool mine = User.IsInRole("Parent")
+                ? (await db.FeeChildIds(User.UserId() ?? 0)).Contains(fee.StudentId)
+                : await OwnStudentId() == fee.StudentId;
+            if (!mine) return StatusCode(403, new { message = "This fee does not belong to you." });
+
+            var lines = new List<(DateOnly? Date, string? Time, bool Makeup)>();
+            if (fee.StudyGroupId != null)
+            {
+                lines.AddRange((await db.GroupClassAttendances.Where(a => a.GroupFeeId == feeId)
+                        .Select(a => new { a.GroupClass.ClassDate, a.GroupClass.StartTime, a.GroupClass.EndTime })
+                        .ToListAsync())
+                    .Select(a => ((DateOnly?)a.ClassDate, (string?)$"{a.StartTime:HH\\:mm}-{a.EndTime:HH\\:mm}", false)));
+                lines.AddRange((await db.MakeupClassStudents.Where(s => s.GroupFeeId == feeId)
+                        .Select(s => new { s.MakeupClass.ClassDate, s.MakeupClass.StartTime, s.MakeupClass.EndTime })
+                        .ToListAsync())
+                    .Select(a => ((DateOnly?)a.ClassDate, (string?)$"{a.StartTime:HH\\:mm}-{a.EndTime:HH\\:mm}", true)));
+            }
+            else
+            {
+                var classes = await db.Requests.AsNoTracking()
+                    .Where(r => r.StudentId == fee.StudentId && r.TutorId == fee.TutorId && r.CourseId == fee.CourseId
+                                && (fee.RequestGroupId == null || r.RequestGroupId == fee.RequestGroupId))
+                    .ToListAsync();
+                var held = AttendanceBilling.LiveClasses(classes).Where(c => c.Status == "Complete").ToList();
+                var skip = await db.ChargedToGroup(held);
+                skip.UnionWith(await db.FreeClassIds(held.Select(c => c.RequestId).ToList()));
+                lines.AddRange(held.Where(c => !skip.Contains(c.RequestId))
+                    .Select(c => (c.ClassDate, c.Time, c.MakeupForRequestId != null)));
+            }
+
+            return Ok(lines.OrderBy(l => l.Date).Select(l => new { classDate = l.Date, time = l.Time, makeup = l.Makeup }));
         }
 
         [Authorize(Roles = "Tutor")]
@@ -387,6 +485,7 @@ namespace HouseofTutorAPI.Controllers
                 c.StartTime,
                 c.EndTime,
                 c.Remarks,
+                c.TutorStatus,
                 Topics = c.Topics.Select(t => new { t.TopicId, TopicName = topics[t.TopicId] }),
                 Attendance = c.Attendance.Select(a => new
                 {
@@ -561,6 +660,7 @@ namespace HouseofTutorAPI.Controllers
                     a.IndividualAttendanceId,
                     a.RequestId,
                     a.AttendanceStatus,
+                    a.TutorStatus,
                     a.VerificationStatus
                 }).ToListAsync();
 
@@ -585,6 +685,7 @@ namespace HouseofTutorAPI.Controllers
                     teachingMode = tutor.TeachingMode,
                     attendanceId = record?.IndividualAttendanceId,
                     attendanceStatus = record?.AttendanceStatus,
+                    tutorStatus = record?.TutorStatus,
                     verificationStatus = record == null
                         ? null
                         : AttendanceRules.NormalizeVerification(record.VerificationStatus),
@@ -673,7 +774,10 @@ namespace HouseofTutorAPI.Controllers
                 {
                     record.IndividualAttendanceId,
                     record.AttendanceStatus,
+                    record.TutorStatus,
                     record.Remarks,
+                    adminDecided = record.AdminDate != null,
+                    record.AdminNote,
                     verificationStatus = AttendanceRules.NormalizeVerification(record.VerificationStatus),
                     record.RejectionReason,
                     record.SubmittedDate,
@@ -708,6 +812,9 @@ namespace HouseofTutorAPI.Controllers
             var status = AttendanceRules.NormalizeStatus(dto.Status);
             if (status == null)
                 return BadRequest(new { message = "Attendance must be Present, Absent, Late or Excused." });
+            var tutorStatus = TutorStatusOf(dto.TutorStatus);
+            if (tutorStatus == null)
+                return BadRequest(new { message = "Your own attendance must be Present or Absent." });
             if ((dto.Remarks?.Length ?? 0) > 300)
                 return BadRequest(new { message = "Remarks can be at most 300 characters." });
 
@@ -754,6 +861,8 @@ namespace HouseofTutorAPI.Controllers
                 var record = await db.IndividualClassAttendances.Include(a => a.Topics)
                     .FirstOrDefaultAsync(a => a.RequestId == requestId);
                 var alreadyOnRecord = record?.Topics.Select(t => t.TopicId).ToList() ?? new List<int>();
+                if (record?.AdminDate != null)
+                    return Conflict(new { message = "The Admin has decided this record, so it can no longer be changed." });
 
                 int validTopics = await db.CourseTopics.CountAsync(t =>
                     topicIds.Contains(t.TopicId) && t.CourseId == courseId &&
@@ -779,6 +888,7 @@ namespace HouseofTutorAPI.Controllers
                 record.StartTime = start;
                 record.EndTime = end;
                 record.AttendanceStatus = status;
+                record.TutorStatus = tutorStatus;
                 record.Remarks = dto.Remarks?.Trim();
                 record.MarkedByTutorId = tutor.TutorId;
                 record.SubmittedDate = submittedAt;
@@ -798,7 +908,11 @@ namespace HouseofTutorAPI.Controllers
                         CreatedDate = DateTime.Now
                     });
 
+                // Marking attendance is what completes a one-to-one class.
+                var booked = await db.Requests.FirstAsync(r => r.RequestId == requestId);
+                booked.Status = "Complete";
                 await db.SaveChangesAsync();
+                await db.RecalculateEnrolment(requestId);
                 await transaction.CommitAsync();
 
                 var courseTitle = await db.Courses.Where(c => c.CourseId == courseId)
@@ -806,7 +920,8 @@ namespace HouseofTutorAPI.Controllers
                 var topicNames = await db.TopicNames(topicIds);
                 await NotifySafely(() => NotifyAttendanceSubmitted("individual", record.IndividualAttendanceId,
                     record.StudentId, courseId, courseTitle, record.ClassDate, record.AttendanceStatus,
-                    topicIds.Select(id => topicNames.GetValueOrDefault(id, "Topic")), submittedAt));
+                    topicIds.Select(id => topicNames.GetValueOrDefault(id, "Topic")), submittedAt,
+                    record.TutorStatus));
 
                 return Ok(new
                 {
@@ -817,6 +932,10 @@ namespace HouseofTutorAPI.Controllers
                     record.AttendanceStatus,
                     verificationStatus = "Pending"
                 });
+            }
+            catch (BillingException ex)
+            {
+                return Conflict(new { message = ex.Message });
             }
             catch (Exception ex) when (ex is DbUpdateException || ex.InnerException is DbUpdateException
                                        || (ex.InnerException?.Message ?? ex.Message)
@@ -868,6 +987,9 @@ namespace HouseofTutorAPI.Controllers
             public TimeOnly StartTime { get; init; }
             public TimeOnly EndTime { get; init; }
             public string AttendanceStatus { get; init; } = "Present";
+            public string TutorStatus { get; init; } = "Present";
+            public bool AdminDecided { get; init; }
+            public string? AdminNote { get; init; }
             public string VerificationStatus { get; init; } = "Pending";
             public string? RejectionReason { get; init; }
             public string? Remarks { get; init; }
@@ -911,6 +1033,9 @@ namespace HouseofTutorAPI.Controllers
                     a.Remarks,
                     a.SubmittedDate,
                     a.VerifiedDate,
+                    a.AdminDate,
+                    a.AdminNote,
+                    c.TutorStatus,
                     c.TutorId,
                     c.CourseId,
                     c.StudyGroupId,
@@ -932,6 +1057,9 @@ namespace HouseofTutorAPI.Controllers
                 StartTime = r.StartTime,
                 EndTime = r.EndTime,
                 AttendanceStatus = r.AttendanceStatus,
+                TutorStatus = r.TutorStatus,
+                AdminDecided = r.AdminDate != null,
+                AdminNote = r.AdminNote,
                 VerificationStatus = AttendanceRules.NormalizeVerification(r.VerificationStatus),
                 RejectionReason = r.RejectionReason,
                 Remarks = r.Remarks,
@@ -981,6 +1109,9 @@ namespace HouseofTutorAPI.Controllers
                     a.Remarks,
                     a.SubmittedDate,
                     a.VerifiedDate,
+                    a.AdminDate,
+                    a.AdminNote,
+                    a.TutorStatus,
                     a.TutorId,
                     a.CourseId,
                     a.ClassDate,
@@ -1000,6 +1131,9 @@ namespace HouseofTutorAPI.Controllers
                 StartTime = r.StartTime,
                 EndTime = r.EndTime,
                 AttendanceStatus = r.AttendanceStatus,
+                TutorStatus = r.TutorStatus,
+                AdminDecided = r.AdminDate != null,
+                AdminNote = r.AdminNote,
                 VerificationStatus = AttendanceRules.NormalizeVerification(r.VerificationStatus),
                 RejectionReason = r.RejectionReason,
                 Remarks = r.Remarks,
@@ -1033,6 +1167,59 @@ namespace HouseofTutorAPI.Controllers
         }
 
         /// <summary>Fills student/tutor/course/group names on group records.</summary>
+        /// <summary>Make-up attendance the student is asked to verify (older make-ups were not verified).</summary>
+        private async Task<List<AttendanceRecord>> LoadMakeupRecords(int? tutorId, int? studentId,
+            string? verificationStatus, DateOnly? fromDate, DateOnly? toDate, int? attendanceId = null)
+        {
+            var rows = await db.MakeupClassStudents.AsNoTracking()
+                .Where(s => s.MakeupClass.Status == "Completed" && s.VerificationStatus != null
+                    && s.AttendanceStatus != null
+                    && (tutorId == null || s.MakeupClass.TutorId == tutorId)
+                    && (studentId == null || s.StudentId == studentId)
+                    && (attendanceId == null || s.MakeupStudentId == attendanceId)
+                    && (fromDate == null || s.MakeupClass.ClassDate >= fromDate)
+                    && (toDate == null || s.MakeupClass.ClassDate <= toDate))
+                .Select(s => new
+                {
+                    Row = s,
+                    Class = s.MakeupClass,
+                    s.MakeupClass.StudyGroup.GroupName,
+                    TopicIds = s.MakeupClass.Topics.Select(t => t.TopicId).ToList()
+                }).ToListAsync();
+            if (!string.IsNullOrWhiteSpace(verificationStatus))
+            {
+                var wanted = AttendanceRules.NormalizeVerification(verificationStatus);
+                rows = rows.Where(r => r.Row.VerificationStatus == wanted).ToList();
+            }
+            if (rows.Count == 0) return new();
+
+            var topics = await db.TopicNames(rows.SelectMany(r => r.TopicIds));
+            var records = rows.Select(r => new AttendanceRecord
+            {
+                Kind = "Makeup",
+                AttendanceId = r.Row.MakeupStudentId,
+                StudentId = r.Row.StudentId,
+                TutorId = r.Class.TutorId,
+                CourseId = r.Class.CourseId,
+                StudyGroupId = r.Class.StudyGroupId,
+                ClassDate = r.Class.ClassDate,
+                StartTime = r.Class.StartTime,
+                EndTime = r.Class.EndTime,
+                AttendanceStatus = r.Row.AttendanceStatus!,
+                TutorStatus = r.Class.TutorStatus,
+                AdminDecided = r.Row.AdminDate != null,
+                AdminNote = r.Row.AdminNote,
+                VerificationStatus = AttendanceRules.NormalizeVerification(r.Row.VerificationStatus),
+                RejectionReason = r.Row.RejectionReason,
+                SubmittedDate = r.Row.SubmittedDate,
+                VerifiedDate = r.Row.VerifiedDate,
+                GroupName = r.GroupName,
+                Topics = r.TopicIds.Select(id => new TopicRef(id, topics.GetValueOrDefault(id, "Topic"))).ToList()
+            }).ToList();
+            await AttachNames(records, new());
+            return records;
+        }
+
         private async Task AttachNames(List<AttendanceRecord> records, List<(int GroupClassId, int StudyGroupId)> keys)
         {
             if (records.Count == 0) return;
@@ -1092,6 +1279,9 @@ namespace HouseofTutorAPI.Controllers
             startTime = r.StartTime,
             endTime = r.EndTime,
             attendanceStatus = r.AttendanceStatus,
+            tutorStatus = r.TutorStatus,
+            adminDecided = r.AdminDecided,
+            adminNote = r.AdminNote,
             verificationStatus = r.VerificationStatus,
             rejectionReason = r.RejectionReason,
             remarks = r.Remarks,
@@ -1109,10 +1299,13 @@ namespace HouseofTutorAPI.Controllers
             string? verificationStatus, DateOnly? fromDate, DateOnly? toDate)
         {
             var records = new List<AttendanceRecord>();
-            if (!string.Equals(kind, "individual", StringComparison.OrdinalIgnoreCase))
+            var only = (kind ?? "").Trim().ToLowerInvariant();
+            if (only is not ("individual" or "makeup"))
                 records.AddRange(await LoadGroupRecords(tutorId, studentId, verificationStatus, fromDate, toDate));
-            if (!string.Equals(kind, "group", StringComparison.OrdinalIgnoreCase))
+            if (only is not ("group" or "makeup"))
                 records.AddRange(await LoadIndividualRecords(tutorId, studentId, verificationStatus, fromDate, toDate));
+            if (only is not ("group" or "individual"))
+                records.AddRange(await LoadMakeupRecords(tutorId, studentId, verificationStatus, fromDate, toDate));
 
             return records
                 .OrderByDescending(r => r.ClassDate).ThenByDescending(r => r.StartTime)
@@ -1182,11 +1375,13 @@ namespace HouseofTutorAPI.Controllers
         {
             bool isIndividual = string.Equals(kind, "individual", StringComparison.OrdinalIgnoreCase);
             bool isGroup = string.Equals(kind, "group", StringComparison.OrdinalIgnoreCase);
-            if (!isIndividual && !isGroup)
-                return BadRequest(new { message = "Attendance kind must be 'group' or 'individual'." });
+            bool isMakeup = string.Equals(kind, "makeup", StringComparison.OrdinalIgnoreCase);
+            if (!isIndividual && !isGroup && !isMakeup)
+                return BadRequest(new { message = "Attendance kind must be 'group', 'individual' or 'makeup'." });
 
             var record = isIndividual
                 ? (await LoadIndividualRecords(null, null, null, null, null, attendanceId)).FirstOrDefault()
+                : isMakeup ? (await LoadMakeupRecords(null, null, null, null, null, attendanceId)).FirstOrDefault()
                 : (await LoadGroupRecords(null, null, null, null, null, attendanceId)).FirstOrDefault();
             if (record == null) return NotFound(new { message = "Attendance record not found." });
 
@@ -1252,14 +1447,19 @@ namespace HouseofTutorAPI.Controllers
 
             bool isIndividual = string.Equals(kind, "individual", StringComparison.OrdinalIgnoreCase);
             bool isGroup = string.Equals(kind, "group", StringComparison.OrdinalIgnoreCase);
-            if (!isIndividual && !isGroup)
-                return BadRequest(new { message = "Attendance kind must be 'group' or 'individual'." });
+            bool isMakeup = string.Equals(kind, "makeup", StringComparison.OrdinalIgnoreCase);
+            if (!isIndividual && !isGroup && !isMakeup)
+                return BadRequest(new { message = "Attendance kind must be 'group', 'individual' or 'makeup'." });
 
             var now = DateTime.UtcNow;
             int tutorId;
             int courseId;
             DateOnly classDate;
             string? previous;
+            int? studyGroupId = null, requestId = null;
+
+            // The record and the fee it changes are saved together.
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
             if (isGroup)
             {
@@ -1278,13 +1478,42 @@ namespace HouseofTutorAPI.Controllers
                         ? "You have already accepted this attendance."
                         : "You rejected this attendance. Waiting for the tutor to update it."
                     });
+                if (decision == "Rejected" && await InFinalFee(new List<int?> { row.GroupFeeId }))
+                    return Conflict(new { message = "This class has already been billed, so it can no longer be rejected." });
 
                 row.VerificationStatus = decision;
                 row.RejectionReason = reason;
                 row.VerifiedDate = now;
+                studyGroupId = row.GroupClass.StudyGroupId;
                 tutorId = row.GroupClass.TutorId;
                 courseId = row.GroupClass.CourseId;
                 classDate = row.GroupClass.ClassDate;
+            }
+            else if (isMakeup)
+            {
+                var row = await db.MakeupClassStudents.Include(s => s.MakeupClass)
+                    .FirstOrDefaultAsync(s => s.MakeupStudentId == attendanceId && s.VerificationStatus != null);
+                if (row == null) return NotFound(new { message = "Attendance record not found." });
+                if (row.StudentId != studentId.Value) return ForbiddenRecord();
+
+                previous = AttendanceRules.NormalizeVerification(row.VerificationStatus);
+                if (previous != "Pending")
+                    return Conflict(new
+                    {
+                        message = previous == "Accepted"
+                        ? "You have already accepted this attendance."
+                        : "You rejected this attendance. Waiting for the tutor to update it."
+                    });
+                if (decision == "Rejected" && await InFinalFee(new List<int?> { row.GroupFeeId }))
+                    return Conflict(new { message = "This class has already been billed, so it can no longer be rejected." });
+
+                row.VerificationStatus = decision;
+                row.RejectionReason = reason;
+                row.VerifiedDate = now;
+                studyGroupId = row.MakeupClass.StudyGroupId;
+                tutorId = row.MakeupClass.TutorId;
+                courseId = row.MakeupClass.CourseId;
+                classDate = row.MakeupClass.ClassDate;
             }
             else
             {
@@ -1305,16 +1534,29 @@ namespace HouseofTutorAPI.Controllers
                 row.VerificationStatus = decision;
                 row.RejectionReason = reason;
                 row.VerifiedDate = now;
+                requestId = row.RequestId;
                 tutorId = row.TutorId;
                 courseId = row.CourseId;
                 classDate = row.ClassDate;
             }
 
-            await db.SaveChangesAsync();
+            try
+            {
+                await db.SaveChangesAsync();
+                if (requestId != null) await db.RecalculateEnrolment(requestId.Value);
+                if (studyGroupId != null) await db.RecalculateGroup(studyGroupId.Value);
+                await transaction.CommitAsync();
+            }
+            catch (BillingException ex)
+            {
+                return Conflict(new { message = ex.Message });
+            }
+            if (requestId != null) await notifications.TryNotifyEarningAddedAsync(requestId.Value);
 
             var courseTitle = await db.Courses.Where(c => c.CourseId == courseId)
                 .Select(c => c.CourseTitle).FirstOrDefaultAsync() ?? "your course";
-            await NotifySafely(() => NotifyVerification(isIndividual ? "individual" : "group", attendanceId,
+            var savedKind = isIndividual ? "individual" : isMakeup ? "makeup" : "group";
+            await NotifySafely(() => NotifyVerification(savedKind, attendanceId,
                 tutorId, studentId.Value, courseTitle, classDate, decision, reason, now));
 
             return Ok(new
@@ -1322,7 +1564,7 @@ namespace HouseofTutorAPI.Controllers
                 message = decision == "Accepted"
                     ? "Attendance accepted."
                     : "Attendance rejected. Your tutor has been notified.",
-                kind = isIndividual ? "individual" : "group",
+                kind = savedKind,
                 attendanceId,
                 verificationStatus = decision,
                 rejectionReason = reason
@@ -1346,20 +1588,36 @@ namespace HouseofTutorAPI.Controllers
             }
         }
 
+        private static string? TutorStatusOf(string? status) => (status ?? "Present").Trim().ToLowerInvariant() switch
+        {
+            "present" => "Present",
+            "absent" => "Absent",
+            _ => null
+        };
+
+        /// <summary>Any of these group_fee_id values is a closed fee (or was waived).</summary>
+        private async Task<bool> InFinalFee(IReadOnlyCollection<int?> feeIds)
+        {
+            if (feeIds.Contains(GroupBilling.Waived)) return true;
+            var ids = feeIds.Where(id => id > 0).Select(id => id!.Value).ToList();
+            return ids.Count > 0
+                && await db.StudentCourseFees.AnyAsync(f => ids.Contains(f.FeeId) && f.FinalizedAt != null);
+        }
+
         private static string Trim(string value, int max) =>
             value.Length <= max ? value : value[..(max - 3)] + "...";
 
         /// <summary>Tutor submitted attendance -> tell the student (in-app only).</summary>
         private async Task NotifyAttendanceSubmitted(string kind, int attendanceId, int studentId,
             int courseId, string courseTitle, DateOnly classDate, string attendanceStatus,
-            IEnumerable<string> topicNames, DateTime submittedAt)
+            IEnumerable<string> topicNames, DateTime submittedAt, string tutorStatus)
         {
             var studentUserId = await db.Students.Where(s => s.StudentId == studentId)
                 .Select(s => s.UserId).FirstOrDefaultAsync();
             if (studentUserId == null || studentUserId.Value <= 0) return;
 
             var topics = string.Join(", ", topicNames.Where(t => !string.IsNullOrWhiteSpace(t)));
-            var message = $"Your tutor marked you {attendanceStatus} in {courseTitle} on {classDate:dd MMM yyyy}."
+            var message = $"Your tutor marked you {attendanceStatus} and themselves {tutorStatus} in {courseTitle} on {classDate:dd MMM yyyy}."
                           + (topics.Length > 0 ? $" Topics covered: {topics}." : string.Empty)
                           + " Please accept or reject this attendance.";
 
@@ -1429,6 +1687,8 @@ namespace HouseofTutorAPI.Controllers
     {
         // Present | Absent | Late | Excused
         public string? Status { get; set; }
+        // The tutor's own: Present | Absent
+        public string? TutorStatus { get; set; }
         public string? Remarks { get; set; }
         public List<int>? TopicIds { get; set; }
     }
@@ -1447,6 +1707,7 @@ namespace HouseofTutorAPI.Controllers
         public DateOnly ClassDate { get; set; }
         public TimeOnly StartTime { get; set; }
         public TimeOnly EndTime { get; set; }
+        public string? TutorStatus { get; set; }
         public string? Remarks { get; set; }
         public List<int>? TopicIds { get; set; }
         public List<StudentAttendanceInputDto>? Attendance { get; set; }
@@ -1466,6 +1727,7 @@ namespace HouseofTutorAPI.Controllers
 
     public class MarkMakeupAttendanceDto
     {
+        public string? TutorStatus { get; set; }
         public List<StudentAttendanceInputDto>? Attendance { get; set; }
     }
 }

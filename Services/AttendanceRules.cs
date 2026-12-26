@@ -25,6 +25,19 @@ public static class AttendanceRules
 
     public static bool Attended(string? status) => status is "Present" or "Late";
 
+    /// <summary>Days a student has to answer before a record counts as accepted.</summary>
+    public const int AutoAcceptDays = 3;
+
+    /// <summary>
+    /// The one rule of which class is charged. The record must be accepted and the tutor
+    /// present. A Visiting tutor travels to the student, so their class is also charged when
+    /// the student is absent; a make-up is charged only when attended.
+    /// </summary>
+    public static bool Chargeable(string? tutorStatus, string? studentStatus, string? verification,
+        string? teachingMode, bool isMakeup) =>
+        NormalizeVerification(verification) == "Accepted" && tutorStatus != "Absent"
+        && (Attended(studentStatus) || (!isMakeup && teachingMode == "Visiting"));
+
     public static string? NormalizeStatus(string? status) =>
         Statuses.FirstOrDefault(s => s.Equals(status?.Trim(), StringComparison.OrdinalIgnoreCase));
 
@@ -100,6 +113,24 @@ public static class AttendanceRules
         return ids.Distinct().ToList();
     }
 
+    /// <summary>
+    /// The children whose money a parent may see: only those who chose "ByParent" at sign-up.
+    /// A child who pays for themselves (or has no choice saved) keeps fees private.
+    /// </summary>
+    public static async Task<List<int>> FeeChildIds(this HouseofTutorContext db, int parentUserId)
+    {
+        var childIds = await db.ChildIds(parentUserId);
+        return await db.Students
+            .Where(s => childIds.Contains(s.StudentId) && s.FeeResponsibility == "ByParent")
+            .Select(s => s.StudentId).ToListAsync();
+    }
+
+    /// <summary>The parents to tell about a student's money: none unless the parent pays.</summary>
+    public static async Task<List<int>> FeeParentUserIds(this HouseofTutorContext db, int studentId) =>
+        await db.Students.AnyAsync(s => s.StudentId == studentId && s.FeeResponsibility == "ByParent")
+            ? await db.ParentUserIds(studentId)
+            : new List<int>();
+
     public static async Task<List<int>> ParentUserIds(this HouseofTutorContext db, int studentId)
     {
         var ids = await db.ParentStudents.Where(p => p.StudentId == studentId && p.Status == "Active")
@@ -150,7 +181,12 @@ public static class AttendanceRules
             join c in db.GroupClasses on a.GroupClassId equals c.GroupClassId
             join t in db.GroupClassTopics on c.GroupClassId equals t.GroupClassId
             where c.CourseId == courseId && c.Status == "Completed" && ids.Contains(a.StudentId)
-            select new { a.StudentId, c.StudyGroupId, t.TopicId, c.ClassDate, a.AttendanceStatus }
+            select new
+            {
+                a.StudentId, c.StudyGroupId, t.TopicId, c.ClassDate,
+                // Nobody was taught when the tutor was absent.
+                AttendanceStatus = c.TutorStatus == "Absent" ? "Absent" : a.AttendanceStatus
+            }
         ).ToListAsync();
 
         var makeupRows = await (
@@ -159,7 +195,11 @@ public static class AttendanceRules
             join t in db.MakeupClassTopics on m.MakeupClassId equals t.MakeupClassId
             where m.CourseId == courseId && m.Status != "Cancelled"
                       && s.InvitationStatus != "Rejected" && ids.Contains(s.StudentId)
-            select new { s.StudentId, t.TopicId, m.MakeupClassId, m.Status, s.AttendanceStatus }
+            select new
+            {
+                s.StudentId, t.TopicId, m.MakeupClassId, m.Status,
+                AttendanceStatus = m.TutorStatus == "Absent" ? "Absent" : s.AttendanceStatus
+            }
         ).ToListAsync();
 
         var attendedInGroup = groupRows.Where(r => Attended(r.AttendanceStatus))

@@ -21,6 +21,9 @@ public partial class StudyGroup
 
     public DateTime? CreatedDate { get; set; }
 
+    /// <summary>The tutor's hourly rate on the day the group was created; null = use the current rate.</summary>
+    public decimal? AgreedHourlyRate { get; set; }
+
     public virtual Course Course { get; set; } = null!;
 
     public virtual Student CreatedByStudent { get; set; } = null!;

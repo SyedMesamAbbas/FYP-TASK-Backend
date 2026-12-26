@@ -25,6 +25,14 @@ public partial class StudentCourseFee
     /// <summary>When the course was finalized or left; null while the fee is provisional.</summary>
     public DateTime? FinalizedAt { get; set; }
 
+    /// <summary>Set only on a study group fee; such a row belongs to no enrolment.</summary>
+    public int? StudyGroupId { get; set; }
+
+    /// <summary>The number of sessions charged in a study group fee.</summary>
+    public int? GroupSessions { get; set; }
+
+    public virtual StudyGroup? StudyGroup { get; set; }
+
     public virtual RequestGroup? RequestGroup { get; set; }
 
     public virtual Course Course { get; set; } = null!;

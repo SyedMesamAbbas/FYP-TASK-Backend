@@ -415,7 +415,7 @@ public class TutorReplacementController : ControllerBase
             if (dto.preferredTutorId.HasValue)
             {
                 var preferredCheck = await ValidateReplacementTutorAsync(
-                    dto.preferredTutorId.Value, dto.courseId, dto.currentTutorId);
+                    dto.preferredTutorId.Value, dto.courseId, dto.currentTutorId, assignment.requestGroupId);
 
                 if (!preferredCheck.ok)
                     return BadRequest(new { message = preferredCheck.error });
@@ -491,13 +491,22 @@ public class TutorReplacementController : ControllerBase
     }
 
     private async Task<(bool ok, string error)> ValidateReplacementTutorAsync(
-        int tutorId, int courseId, int currentTutorId)
+        int tutorId, int courseId, int currentTutorId, int? requestGroupId)
     {
         if (tutorId == currentTutorId)
             return (false, "The replacement tutor must be different from your current tutor.");
 
             // Rules 3 and 4: approved and active, teaches the subject, has a fee.
             var problem = await db.TutorProblem(tutorId, courseId);
+
+            // The replacement must teach the level the student booked.
+            var level = await db.BookingLevel(requestGroupId);
+            if (problem == null && level != null &&
+                !(await db.TutorLevels(tutorId, courseId)).ContainsKey(level))
+            {
+                problem = $"This tutor does not teach the {level} level of this course.";
+            }
+
             return problem == null ? (true, string.Empty) : (false, problem);
     }
 
@@ -628,7 +637,7 @@ public class TutorReplacementController : ControllerBase
                 return BadRequest(new { message = "This request cannot accept a tutor selection right now." });
 
             var check = await ValidateReplacementTutorAsync(
-                dto.tutorId, entity.CourseId, entity.CurrentTutorId);
+                dto.tutorId, entity.CourseId, entity.CurrentTutorId, entity.RequestGroupId);
 
             if (!check.ok)
                 return BadRequest(new { message = check.error });
@@ -713,8 +722,12 @@ public class TutorReplacementController : ControllerBase
             if (courseId <= 0 || currentTutorId <= 0)
                 return BadRequest(new { message = "Course and current tutor are required." });
 
+            var assignment = await ResolveActiveAssignmentAsync(
+                student.StudentId, courseId, currentTutorId);
+
             var recommendations = await BuildRecommendationsAsync(
-                student, courseId, currentTutorId);
+                student, courseId, currentTutorId,
+                await db.BookingLevel(assignment.requestGroupId));
 
             return Ok(new
             {
@@ -740,7 +753,7 @@ public class TutorReplacementController : ControllerBase
     /// approved/active status. The student's current tutor is excluded.
     /// </summary>
     private async Task<List<object>> BuildRecommendationsAsync(
-        Student student, int courseId, int currentTutorId)
+        Student student, int courseId, int currentTutorId, string? level)
     {
         // Candidate tutors: approved + active, teaching this course, with a fee.
         var candidates = await (
@@ -765,6 +778,16 @@ public class TutorReplacementController : ControllerBase
                 HourlyRate = tcr.HourlyRate
             }
         ).ToListAsync();
+
+        // Only tutors teaching the booked level, at that level's rate.
+        if (level != null)
+        {
+            var levelRates = await db.LevelRates(courseId, level);
+            candidates = candidates
+                .Where(c => levelRates.ContainsKey(c.TutorId))
+                .Select(c => c with { HourlyRate = levelRates[c.TutorId] })
+                .ToList();
+        }
 
         if (candidates.Count == 0) return new List<object>();
 
@@ -1080,7 +1103,8 @@ public class TutorReplacementController : ControllerBase
 
             var recommendations = student == null
                 ? new List<object>()
-                : await BuildRecommendationsAsync(student, entity.CourseId, entity.CurrentTutorId);
+                : await BuildRecommendationsAsync(student, entity.CourseId, entity.CurrentTutorId,
+                    await db.BookingLevel(entity.RequestGroupId));
 
             // Previous replacement requests of this student (section 3).
             var previousRows = await db.TutorReplacementRequests.AsNoTracking()
@@ -1222,7 +1246,7 @@ public class TutorReplacementController : ControllerBase
                 }
 
                 var check = await ValidateReplacementTutorAsync(
-                    newTutorId.Value, entity.CourseId, entity.CurrentTutorId);
+                    newTutorId.Value, entity.CourseId, entity.CurrentTutorId, entity.RequestGroupId);
 
                 if (!check.ok)
                     return BadRequest(new { message = check.error });
@@ -1236,15 +1260,11 @@ public class TutorReplacementController : ControllerBase
                 int completedClasses = classes.completed.Count;
                 int remainingClasses = Math.Max(0, totalClasses - completedClasses);
 
-                decimal? previousRate = await db.TutorCourseRates.AsNoTracking()
-                    .Where(r => r.TutorId == entity.CurrentTutorId && r.CourseId == entity.CourseId)
-                    .Select(r => (decimal?)r.HourlyRate)
-                    .FirstOrDefaultAsync();
+                decimal? previousRate = (await db.CourseRate(entity.RequestGroupId, entity.CurrentTutorId,
+                    entity.StudentId, entity.CourseId))?.HourlyRate;
 
-                decimal? newRate = await db.TutorCourseRates.AsNoTracking()
-                    .Where(r => r.TutorId == newTutorId.Value && r.CourseId == entity.CourseId)
-                    .Select(r => (decimal?)r.HourlyRate)
-                    .FirstOrDefaultAsync();
+                decimal? newRate = await db.CurrentRate(newTutorId.Value, entity.CourseId,
+                    level: await db.BookingLevel(entity.RequestGroupId));
 
                 decimal? feeDifference = (previousRate.HasValue && newRate.HasValue)
                     ? (newRate.Value - previousRate.Value) * remainingClasses
@@ -1475,6 +1495,15 @@ public class TutorReplacementController : ControllerBase
                     await SafeRollbackAsync(transaction);
                     return BadRequest(new { message = "This assignment request is no longer pending." });
                 }
+                var stillSuitable = await ValidateReplacementTutorAsync(tutor.TutorId,
+                    txEntity.CourseId, txEntity.CurrentTutorId, txEntity.RequestGroupId);
+
+                if (!stillSuitable.ok)
+                {
+                    await SafeRollbackAsync(transaction);
+                    return BadRequest(new { message = stillSuitable.error });
+                }
+
                 // Reschedule requests nobody has answered yet belong to the
                 // previous tutor. They are withdrawn, so the original classes
                 // come back and are transferred with the rest.
@@ -1580,15 +1609,14 @@ public class TutorReplacementController : ControllerBase
 
                 // Financial adjustment snapshot (section 6) - recorded only.
                 decimal? previousRate = txEntity.PreviousHourlyRate ??
-                    await db.TutorCourseRates.AsNoTracking()
-                        .Where(r => r.TutorId == txEntity.CurrentTutorId && r.CourseId == txEntity.CourseId)
-                        .Select(r => (decimal?)r.HourlyRate)
-                        .FirstOrDefaultAsync();
+                    (await db.CourseRate(txEntity.RequestGroupId, txEntity.CurrentTutorId,
+                        txEntity.StudentId, txEntity.CourseId))?.HourlyRate;
 
-                decimal? newRate = await db.TutorCourseRates.AsNoTracking()
-                    .Where(r => r.TutorId == tutor.TutorId && r.CourseId == txEntity.CourseId)
-                    .Select(r => (decimal?)r.HourlyRate)
-                    .FirstOrDefaultAsync();
+                // The student pays the new tutor's rate of today for the remaining classes.
+                await db.AgreeRate(txEntity.RequestGroupId, tutor.TutorId, txEntity.StudentId, txEntity.CourseId);
+
+                decimal? newRate = await db.CurrentRate(tutor.TutorId, txEntity.CourseId,
+                    level: await db.BookingLevel(txEntity.RequestGroupId));
 
                 decimal? feeDifference = (previousRate.HasValue && newRate.HasValue)
                     ? (newRate.Value - previousRate.Value) * remainingClasses
@@ -1881,10 +1909,11 @@ public class TutorReplacementController : ControllerBase
                 $"After Admin review, {direction} was applied to your course fee following the tutor transfer. Your payment history is unchanged.",
                 $"tutor-replacement-{id}-financial-approved-student", id);
 
-            await NotifyStudentParentsAsync(entity.StudentId,
-                "Fee adjustment applied",
-                $"A tutor transfer fee adjustment was reviewed and applied to your child's course fee.",
-                $"tutor-replacement-{id}-financial-approved", id);
+            if ((await db.FeeParentUserIds(entity.StudentId)).Count > 0)
+                await NotifyStudentParentsAsync(entity.StudentId,
+                    "Fee adjustment applied",
+                    $"A tutor transfer fee adjustment was reviewed and applied to your child's course fee.",
+                    $"tutor-replacement-{id}-financial-approved", id);
 
             return Ok(new
             {
@@ -1973,6 +2002,14 @@ public class TutorReplacementController : ControllerBase
                 .Where(r => r.StudentId == studentId)
                 .OrderByDescending(r => r.RequestDate)
                 .ToListAsync();
+
+            // A child who pays their own fee keeps the money side private.
+            if (!(await db.FeeChildIds(userId)).Contains(studentId))
+                foreach (var r in rows)
+                {
+                    r.PreviousHourlyRate = r.NewHourlyRate = r.FeeDifference = null;
+                    r.FinancialStatus = r.FinancialRemarks = null!;
+                }
 
             return Ok(new
             {
