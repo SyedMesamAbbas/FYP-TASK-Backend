@@ -81,6 +81,9 @@ public class TutorReplacementController : ControllerBase
     private async Task<(bool ok, int? requestGroupId, string error)>
         ResolveActiveAssignmentAsync(int studentId, int courseId, int tutorId)
     {
+        if ((await db.Replaced(studentId)).Contains((tutorId, courseId)))
+            return (false, null, "You have already replaced this tutor for this course.");
+
         var plan = await db.RequestCoursePlans
             .Include(p => p.RequestGroup)
             .Where(p =>
@@ -490,11 +493,21 @@ public class TutorReplacementController : ControllerBase
         }
     }
 
+    private Task<string?> TeachingModeOfAsync(int tutorId) =>
+        db.Tutors.Where(t => t.TutorId == tutorId).Select(t => t.TeachingMode).FirstOrDefaultAsync();
+
+    private static bool SameMode(string? mode, string? other) =>
+        string.Equals(mode?.Trim(), other?.Trim(), StringComparison.OrdinalIgnoreCase);
+
     private async Task<(bool ok, string error)> ValidateReplacementTutorAsync(
         int tutorId, int courseId, int currentTutorId, int? requestGroupId)
     {
         if (tutorId == currentTutorId)
             return (false, "The replacement tutor must be different from your current tutor.");
+
+            var currentMode = await TeachingModeOfAsync(currentTutorId);
+            if (!SameMode(await TeachingModeOfAsync(tutorId), currentMode))
+                return (false, $"Your current tutor is {currentMode}, so the replacement must be a {currentMode} tutor too.");
 
             // Rules 3 and 4: approved and active, teaches the subject, has a fee.
             var problem = await db.TutorProblem(tutorId, courseId);
@@ -755,6 +768,9 @@ public class TutorReplacementController : ControllerBase
     private async Task<List<object>> BuildRecommendationsAsync(
         Student student, int courseId, int currentTutorId, string? level)
     {
+        // A Visiting tutor is replaced only by a Visiting one, and the same for Non-Visiting.
+        var currentMode = await TeachingModeOfAsync(currentTutorId);
+
         // Candidate tutors: approved + active, teaching this course, with a fee.
         var candidates = await (
             from tc in db.TutorCourses.AsNoTracking()
@@ -778,6 +794,8 @@ public class TutorReplacementController : ControllerBase
                 HourlyRate = tcr.HourlyRate
             }
         ).ToListAsync();
+
+        candidates = candidates.Where(c => SameMode(c.Tutor.TeachingMode, currentMode)).ToList();
 
         // Only tutors teaching the booked level, at that level's rate.
         if (level != null)
@@ -827,13 +845,11 @@ public class TutorReplacementController : ControllerBase
             .Select(s => new { s.Day, s.Time })
             .ToListAsync();
 
-        // Subjects offered per tutor (all approved courses they teach).
-        var subjects = await (
-            from tc in db.TutorCourses.AsNoTracking()
-            join c in db.Courses.AsNoTracking() on tc.CourseId equals c.CourseId
-            where tutorIds.Contains(tc.TutorId) && tc.GradeVerificationStatus == "Verified"
-            select new { tc.TutorId, c.CourseTitle }
-        ).ToListAsync();
+        // Only the course being replaced is shown on each tutor's card.
+        var courseTitle = await db.Courses.AsNoTracking()
+            .Where(c => c.CourseId == courseId)
+            .Select(c => c.CourseTitle)
+            .FirstOrDefaultAsync();
 
         bool studentHasLocation =
             TravelTimeService.IsValidCoordinate(student.Latitude, student.Longitude);
@@ -970,10 +986,7 @@ public class TutorReplacementController : ControllerBase
                 institute = c.Institute,
                 grade = c.Grade,
                 lab_completed = c.LabCompleted,
-                subjects_offered = subjects
-                    .Where(su => su.TutorId == c.TutorId)
-                    .Select(su => su.CourseTitle)
-                    .ToList(),
+                subjects_offered = new[] { courseTitle },
 
                 average_rating = avgRating,
                 total_reviews = reviewCount,

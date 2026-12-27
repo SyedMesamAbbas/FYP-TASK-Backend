@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace HouseofTutorAPI.Services;
 
-public record ScheduledClass(int RequestId, DateOnly ClassDate, TimeOnly StartTime, TimeOnly EndTime, string Status);
+public record ScheduledClass(int RequestId, DateOnly ClassDate, TimeOnly StartTime, TimeOnly EndTime, string Status, bool Moved = false);
 
 /// <summary>
 /// A study group's classes are the ones the tutor accepted for the student who created the
@@ -24,7 +24,8 @@ public static class GroupSchedule
         var classes = new List<ScheduledClass>();
         foreach (var r in rows)
             if (Scheduling.TryRange(r.Time, out var from, out var to))
-                classes.Add(new ScheduledClass(r.RequestId, r.ClassDate!.Value, from, to, r.Status!));
+                classes.Add(new ScheduledClass(r.RequestId, r.ClassDate!.Value, from, to, r.Status!,
+                    r.RequestType is "Reschedule" or "Preschedule"));
 
         return classes.DistinctBy(c => (c.ClassDate, c.StartTime))
             .OrderBy(c => c.ClassDate).ThenBy(c => c.StartTime).ToList();
