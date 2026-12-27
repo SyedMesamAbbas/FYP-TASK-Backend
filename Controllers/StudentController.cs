@@ -165,6 +165,23 @@ namespace HouseofTutorAPI.Controllers
                 }
             }
 
+            // A booked slot stays in the schedule even when the app does not send it.
+            bool specific = dto.availabilityType?.ToLower() == "specific";
+            foreach (var slot in HouseofTutorAPI.Services.BookedSlots.Missing(
+                         await HouseofTutorAPI.Services.BookedSlots.OfStudent(db, student.StudentId),
+                         newSchedules.Select(s => (s.Day, s.Time))))
+            {
+                newSchedules.Add(new StudentSchedule
+                {
+                    StudentId = student.StudentId,
+                    Day = slot.Day,
+                    Time = slot.Time,
+                    StartDate = specific ? dto.startDate : null,
+                    EndDate = specific ? dto.endDate : null,
+                    Type = specific ? "Specific Time" : "Full Time"
+                });
+            }
+
             // ====================================================
             // REPLACE THE OLD SCHEDULE (one save, so all or nothing)
             // ====================================================
@@ -217,6 +234,12 @@ namespace HouseofTutorAPI.Controllers
                     .Where(s => s.StudentId == student.StudentId)
                     .ToListAsync();
 
+                // Booked slots with no schedule row are shown too.
+                schedules.AddRange(HouseofTutorAPI.Services.BookedSlots.Missing(
+                        await HouseofTutorAPI.Services.BookedSlots.OfStudent(db, student.StudentId),
+                        schedules.Select(s => (s.Day, s.Time)))
+                    .Select(s => new StudentSchedule { StudentId = student.StudentId, Day = s.Day, Time = s.Time }));
+
                 var requests = await db.Requests
                     .AsNoTracking()
                     .Where(r =>
@@ -248,7 +271,7 @@ namespace HouseofTutorAPI.Controllers
                     if (string.IsNullOrWhiteSpace(raw))
                         return "";
 
-                    string value = raw.Trim();
+                    string value = HouseofTutorAPI.Services.SlotFormat.Time(raw)!.Trim();
 
                     // Remove a day prefix if present, e.g. Fri, 10:00-11:00 am
                     int commaIndex = value.IndexOf(", ");
@@ -666,8 +689,7 @@ namespace HouseofTutorAPI.Controllers
                 // A Tutor_Course row is the existing record that says a tutor
                 // teaches the selected course. Approved is the current admin
                 // status; Active is retained for existing/seeded records.
-                // Rejected course verification is not eligible. Pending stays
-                // visible for compatibility with the existing tutor search.
+                // Only a course the Admin has verified is eligible.
                 var eligibleTutors = await
                 (
                     from tc in db.TutorCourses.AsNoTracking()
@@ -681,7 +703,7 @@ namespace HouseofTutorAPI.Controllers
                         (t.TeachingMode == "Visiting" ||
                          t.TeachingMode == "Non-Visiting") &&
                         u.AccountStatus == "Active" &&
-                        tc.GradeVerificationStatus != "Rejected"
+                        tc.GradeVerificationStatus == "Verified"
                     select new
                     {
                         TutorId = t.TutorId,
@@ -1081,7 +1103,7 @@ namespace HouseofTutorAPI.Controllers
 
                         where
                             tc.CourseId == courseId &&
-                            tc.GradeVerificationStatus != "Rejected" &&
+                            tc.GradeVerificationStatus == "Verified" &&
                             tcr.HourlyRate > 0 &&
                             t.TeachingMode == "Visiting" &&
                             (t.Status == "Approved" || t.Status == "Active") &&
@@ -1876,7 +1898,7 @@ namespace HouseofTutorAPI.Controllers
                     where
                         selectedIds.Contains(t.TutorId) &&
                         tc.CourseId == courseId &&
-                        tc.GradeVerificationStatus != "Rejected" &&
+                        tc.GradeVerificationStatus == "Verified" &&
                         (t.Status == "Approved" || t.Status == "Active") &&
                         u.AccountStatus == "Active"
 
@@ -2272,7 +2294,7 @@ namespace HouseofTutorAPI.Controllers
 
                     where
                         tc.TutorId == tutorId &&
-                        tc.GradeVerificationStatus != "Rejected"
+                        tc.GradeVerificationStatus == "Verified"
 
                     orderby c.CourseTitle
 
@@ -2746,7 +2768,7 @@ namespace HouseofTutorAPI.Controllers
 
                         where
                             tc.CourseId == courseId &&
-                            tc.GradeVerificationStatus != "Rejected" &&
+                            tc.GradeVerificationStatus == "Verified" &&
                             tcr.HourlyRate > 0 &&
                             u.AccountStatus == "Active" &&
                             t.TeachingMode == "Non-Visiting" &&
@@ -10007,6 +10029,7 @@ namespace HouseofTutorAPI.Controllers
                     // Eligibility comes only from shared course enrollment.
                     db.TutorCourses.Any(tc =>
                         tc.TutorId == t.TutorId &&
+                        tc.GradeVerificationStatus == "Verified" &&
                         db.StudentCourses.Any(sc =>
                             sc.StudentId == student.StudentId &&
                             sc.CourseId == tc.CourseId)))
@@ -10069,6 +10092,7 @@ namespace HouseofTutorAPI.Controllers
             var courses = await db.TutorCourses
                 .Where(tc =>
                     tc.TutorId == tutorId &&
+                    tc.GradeVerificationStatus == "Verified" &&
                     db.StudentCourses.Any(sc =>
                         sc.StudentId == student.StudentId &&
                         sc.CourseId == tc.CourseId))
@@ -10131,6 +10155,7 @@ namespace HouseofTutorAPI.Controllers
             // The selected tutor must teach this course.
             bool tutorTeachesCourse = await db.TutorCourses.AnyAsync(tc =>
                 tc.TutorId == model.TutorId &&
+                tc.GradeVerificationStatus == "Verified" &&
                 tc.CourseId == model.CourseId);
 
             if (!tutorTeachesCourse)
@@ -11271,7 +11296,7 @@ namespace HouseofTutorAPI.Controllers
             if (string.IsNullOrWhiteSpace(time))
                 return "";
 
-            return time
+            return HouseofTutorAPI.Services.SlotFormat.Time(time)!
                 .Trim()
                 .ToLowerInvariant()
                 .Replace(" ", "")

@@ -37,7 +37,7 @@ public static class ClassRules
         if ((tutor.Status != "Approved" && tutor.Status != "Active") || !userActive)
             return "The selected tutor is not approved and active.";
         if (!await db.TutorCourses.AnyAsync(tc => tc.TutorId == tutorId && tc.CourseId == courseId
-                && tc.GradeVerificationStatus != "Rejected"))
+                && tc.GradeVerificationStatus == "Verified"))
             return "The selected tutor does not teach this subject.";
         if (!await db.TutorCourseRates.AnyAsync(r => r.TutorId == tutorId && r.CourseId == courseId && r.HourlyRate > 0))
             return "The selected tutor has no approved fee for this subject.";

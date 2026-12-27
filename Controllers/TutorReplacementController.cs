@@ -764,7 +764,7 @@ public class TutorReplacementController : ControllerBase
                 on new { tc.TutorId, tc.CourseId } equals new { tcr.TutorId, tcr.CourseId }
             where tc.CourseId == courseId &&
                   t.TutorId != currentTutorId &&
-                  tc.GradeVerificationStatus != "Rejected" &&
+                  tc.GradeVerificationStatus == "Verified" &&
                   (t.Status == "Approved" || t.Status == "Active") &&
                   u.AccountStatus == "Active"
             select new
@@ -831,7 +831,7 @@ public class TutorReplacementController : ControllerBase
         var subjects = await (
             from tc in db.TutorCourses.AsNoTracking()
             join c in db.Courses.AsNoTracking() on tc.CourseId equals c.CourseId
-            where tutorIds.Contains(tc.TutorId) && tc.GradeVerificationStatus != "Rejected"
+            where tutorIds.Contains(tc.TutorId) && tc.GradeVerificationStatus == "Verified"
             select new { tc.TutorId, c.CourseTitle }
         ).ToListAsync();
 

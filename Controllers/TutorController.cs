@@ -157,6 +157,23 @@ namespace HouseofTutorAPI.Controllers
                 }
             }
 
+            // A booked slot stays in the schedule even when the app does not send it.
+            bool specific = dto.TeachType?.ToLower() == "specific";
+            foreach (var slot in HouseofTutorAPI.Services.BookedSlots.Missing(
+                         await HouseofTutorAPI.Services.BookedSlots.OfTutor(db, tutor.TutorId),
+                         newSchedules.Select(s => (s.Day, s.Time))))
+            {
+                newSchedules.Add(new Schedule
+                {
+                    TutorId = tutor.TutorId,
+                    Day = slot.Day,
+                    Time = slot.Time,
+                    StartDate = specific ? dto.StartDate : null,
+                    EndDate = specific ? dto.EndDate : null,
+                    Type = specific ? "Short Time" : "Long Time"
+                });
+            }
+
             // ====================================================
             // REPLACE THE OLD SCHEDULE (one save, so all or nothing)
             // ====================================================
@@ -206,6 +223,12 @@ namespace HouseofTutorAPI.Controllers
                 .Where(s => s.TutorId == tutor.TutorId)
                 .ToListAsync();
 
+            // Booked slots with no schedule row are shown too.
+            schedules.AddRange(HouseofTutorAPI.Services.BookedSlots.Missing(
+                    await HouseofTutorAPI.Services.BookedSlots.OfTutor(db, tutor.TutorId),
+                    schedules.Select(s => (s.Day, s.Time)))
+                .Select(s => new Schedule { TutorId = tutor.TutorId, Day = s.Day, Time = s.Time }));
+
             // =========================================
             // FETCH ACCEPTED REQUESTS FOR THIS TUTOR
             // =========================================
@@ -229,7 +252,7 @@ namespace HouseofTutorAPI.Controllers
                 if (string.IsNullOrWhiteSpace(raw))
                     return "";
 
-                var trimmed = raw.Trim();
+                var trimmed = HouseofTutorAPI.Services.SlotFormat.Time(raw)!.Trim();
 
                 // If the string contains ", " assume the part
                 // before it is a day prefix — drop it.
@@ -246,7 +269,7 @@ namespace HouseofTutorAPI.Controllers
             var result = schedules.Select(schedule =>
             {
                 var scheduleDay = (schedule.Day ?? "").Trim().ToLower();
-                var scheduleTime = (schedule.Time ?? "").Trim().ToLower();
+                var scheduleTime = NormalizeTime(schedule.Time ?? "");
 
                 // Match by day + normalised time
                 var classRequest = requests.FirstOrDefault(r =>
@@ -6997,7 +7020,7 @@ namespace HouseofTutorAPI.Controllers
             if (string.IsNullOrWhiteSpace(time))
                 return "";
 
-            return time
+            return HouseofTutorAPI.Services.SlotFormat.Time(time)!
                 .Trim()
                 .ToLowerInvariant()
                 .Replace(" ", "")
