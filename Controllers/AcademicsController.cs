@@ -2,6 +2,7 @@
 using HouseofTutorAPI.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
 
 namespace HouseofTutorAPI.Controllers;
@@ -20,11 +21,15 @@ public sealed class AcademicsController : ControllerBase
     private readonly AcademicReportBuilder reports;
     private readonly SubmissionStorage storage;
 
-    public AcademicsController(HouseofTutorContext db, AcademicReportBuilder reports, SubmissionStorage storage)
+    private readonly QuestionFileStorage questions;
+
+    public AcademicsController(HouseofTutorContext db, AcademicReportBuilder reports, SubmissionStorage storage,
+        QuestionFileStorage questions)
     {
         this.db = db;
         this.reports = reports;
         this.storage = storage;
+        this.questions = questions;
     }
 
     private ObjectResult Denied(string message) => StatusCode(403, new { message });
@@ -141,6 +146,29 @@ public sealed class AcademicsController : ControllerBase
                     };
                 }).OrderBy(t => t.average)
         });
+    }
+
+    /// <summary>The tutor's question paper: an assigned student once published, or the tutor who set it.</summary>
+    [Authorize(Roles = "Student,Tutor"), HttpGet("~/api/assessments/{id:int}/question-file")]
+    public async Task<IActionResult> QuestionFile(int id)
+    {
+        bool allowed;
+        if (User.IsInRole("Student"))
+        {
+            var studentId = await db.StudentIdOf(User.UserId());
+            allowed = await db.AssessmentStudents.AnyAsync(s => s.AssessmentId == id
+                && s.StudentId == studentId && s.Assessment.Status != "Draft");
+        }
+        else
+        {
+            var tutorId = (await db.ActiveTutor(User.UserId()))?.TutorId;
+            allowed = await db.Assessments.AnyAsync(a => a.AssessmentId == id && a.TutorId == tutorId);
+        }
+        var path = allowed ? questions.Find(id) : null;
+        if (path == null) return NotFound(new { message = "File not found." });
+        if (!new FileExtensionContentTypeProvider().TryGetContentType(path, out var type))
+            type = "application/octet-stream";
+        return PhysicalFile(path, type, Path.GetFileName(path));
     }
 
     /// <summary>A submitted file: the student who uploaded it or the tutor who set the work.</summary>
