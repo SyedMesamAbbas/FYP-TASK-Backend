@@ -5,6 +5,10 @@ namespace HouseofTutorAPI.Models;
 
 public partial class Request
 {
+    /// <summary>"Student" or "Tutor": who asked to move the class.</summary>
+    [System.ComponentModel.DataAnnotations.Schema.Column("initiated_by")]
+    public string? InitiatedBy { get; set; }
+
     public int RequestId { get; set; }
 
     public int? StudentId { get; set; }

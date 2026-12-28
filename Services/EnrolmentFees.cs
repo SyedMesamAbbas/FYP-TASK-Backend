@@ -50,10 +50,23 @@ public static class EnrolmentFees
     /// Ids of classes that were replaced by another class. A rejected, cancelled or expired
     /// reschedule does not replace anything: the original class is held and billed.
     /// </summary>
-    public static HashSet<int> ReplacedClassIds(IEnumerable<Request> classes) =>
-        classes.Where(c => c.ParentRequestId != null
-                           && c.Status is not ("Rejected" or "Cancelled" or "Expired"))
+    public static HashSet<int> ReplacedClassIds(IEnumerable<Request> classes)
+    {
+        var all = classes as IReadOnlyCollection<Request> ?? classes.ToList();
+        var open = OpenMoveIds(all);
+        return all.Where(c => c.ParentRequestId != null && !open.Contains(c.RequestId)
+                              && c.Status is not ("Rejected" or "Cancelled" or "Expired"))
             .Select(c => c.ParentRequestId!.Value).ToHashSet();
+    }
+
+    /// <summary>Unanswered leave moves: the original class still counts, the proposed one does not yet.</summary>
+    public static HashSet<int> OpenMoveIds(IReadOnlyCollection<Request> classes)
+    {
+        var byId = classes.GroupBy(c => c.RequestId).ToDictionary(g => g.Key, g => g.First());
+        return classes.Where(c => c.ParentRequestId is int parent && byId.TryGetValue(parent, out var original)
+                                  && TutorLeaves.IsOpenMove(c, original))
+            .Select(c => c.RequestId).ToHashSet();
+    }
 
     /// <summary>
     /// Student + tutor + course combinations whose latest enrolment has been finalized, with

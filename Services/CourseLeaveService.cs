@@ -259,7 +259,7 @@ public sealed class CourseLeaveService
             var activeStatuses = new[]
             {
                 "Pending", "Queued", "Accepted", "Searching",
-                "RequestedByStudent", "RequestedByTutor"
+                "RequestedByStudent", "RequestedByTutor", TutorLeaves.AwaitingGroup
             };
             var cancelledClassCount = 0;
             foreach (var request in groupRequests)

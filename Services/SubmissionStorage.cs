@@ -9,14 +9,6 @@ public sealed class SubmissionStorage
     private static readonly Dictionary<string, string> Types = new(StringComparer.OrdinalIgnoreCase)
     {
         [".pdf"] = "application/pdf",
-        [".doc"] = "application/msword",
-        [".docx"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        [".ppt"] = "application/vnd.ms-powerpoint",
-        [".pptx"] = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        [".xls"] = "application/vnd.ms-excel",
-        [".xlsx"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        [".txt"] = "text/plain",
-        [".zip"] = "application/zip",
         [".jpg"] = "image/jpeg",
         [".jpeg"] = "image/jpeg",
         [".png"] = "image/png"
@@ -35,10 +27,24 @@ public sealed class SubmissionStorage
             var name = Path.GetFileName(file.FileName);
             if (file.Length == 0) return $"{name} is empty.";
             if (file.Length > MaxBytes) return $"{name} is larger than 10 MB.";
-            if (!Types.ContainsKey(Path.GetExtension(name)))
-                return $"{name}: allowed types are {string.Join(", ", Types.Keys)}.";
+            if (!Types.ContainsKey(Path.GetExtension(name)) || !ContentMatches(file))
+                return $"{name}: only PDF, JPG, JPEG and PNG files are allowed.";
         }
         return null;
+    }
+
+    /// <summary>The first bytes must fit the extension, so a renamed Word file is refused.</summary>
+    private static bool ContentMatches(IFormFile file)
+    {
+        byte[] start = Path.GetExtension(file.FileName).ToLowerInvariant() switch
+        {
+            ".pdf" => "%PDF"u8.ToArray(),
+            ".png" => new byte[] { 0x89, 0x50, 0x4E, 0x47 },
+            _ => new byte[] { 0xFF, 0xD8, 0xFF }
+        };
+        var head = new byte[start.Length];
+        using var stream = file.OpenReadStream();
+        return stream.ReadAtLeast(head, head.Length, false) == head.Length && head.AsSpan().SequenceEqual(start);
     }
 
     /// <summary>The stored name is random; the user's file name is only kept as a label.</summary>

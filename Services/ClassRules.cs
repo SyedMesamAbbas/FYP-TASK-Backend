@@ -63,7 +63,9 @@ public static class ClassRules
     }
 
     /// <summary>Weekly sessions of a course plan: one class per slot and week.</summary>
-    public static List<ClassSession> WeeklySessions(DateOnly startDate, int weeks, IEnumerable<(string Day, string Time)> slots)
+    /// <summary>With a leave calendar, a date on leave is skipped and a week is added at the end instead.</summary>
+    public static List<ClassSession> WeeklySessions(DateOnly startDate, int weeks, IEnumerable<(string Day, string Time)> slots,
+        LeaveCalendar? leave = null)
     {
         var sessions = new List<ClassSession>();
         foreach (var slot in slots)
@@ -76,7 +78,13 @@ public static class ClassRules
                 if (first > startDate.AddDays(6)) break;
             }
             if (!Scheduling.SameDay(slot.Day, first)) continue;
-            for (var week = 0; week < weeks; week++) sessions.Add(new ClassSession(first.AddDays(week * 7), start, end));
+            for (int week = 0, added = 0; added < weeks && week < weeks + 104; week++)
+            {
+                var date = first.AddDays(week * 7);
+                if (leave?.IsOff(date, start, end) == true) continue;
+                sessions.Add(new ClassSession(date, start, end));
+                added++;
+            }
         }
         return sessions;
     }
@@ -99,6 +107,14 @@ public static class ClassRules
             sessions.Any(s => s.Date == date && s.Start < end && start < s.End)
                 ? $"{who} already has {kind} on {date:ddd, dd MMM yyyy} at {start:HH\\:mm}-{end:HH\\:mm}."
                 : null;
+
+        if (tutorId is int tutor)
+        {
+            var leave = await db.LeaveCalendarOf(tutor);
+            foreach (var s in sessions)
+                if (leave.IsOff(s.Date, s.Start, s.End))
+                    return $"The tutor is on leave on {s.Date:ddd, dd MMM yyyy} at {s.Start:HH\\:mm}-{s.End:HH\\:mm}.";
+        }
 
         var requests = await db.Requests.AsNoTracking()
             .Where(r => r.Status == "Accepted" && !ignore.Contains(r.RequestId)
@@ -148,6 +164,16 @@ public static class ClassRules
     {
         if (!TryClassTime(time, out var start, out var end)) return "The class time is not valid.";
         if (date.ToDateTime(start) <= PakistanTime.Now()) return "This date and time has already passed.";
+        // The clash check below skips the group's own classes, so another class of the group is looked for here.
+        if (original.StudyGroupId is int group)
+        {
+            var others = await db.Requests.AsNoTracking()
+                .Where(r => r.StudyGroupId == group && r.Status == "Accepted" && r.ClassDate == date
+                            && !(r.ClassDate == original.ClassDate && r.Time == original.Time))
+                .Select(r => r.Time).ToListAsync();
+            if (others.Any(t => TryClassTime(t, out var s, out var e) && s < end && start < e))
+                return "This group already has a class at that time.";
+        }
         var ignore = new List<int> { original.RequestId };
         if (alsoIgnoreRequestId != null) ignore.Add(alsoIgnoreRequestId.Value);
         return await db.FindClassClash(original.TutorId,

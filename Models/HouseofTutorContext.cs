@@ -279,6 +279,41 @@ public partial class HouseofTutorContext : DbContext
                 .HasConstraintName("FK__Course_Pl__plan___51EF2864");
         });
 
+        //modelBuilder.Entity<Feedback>(entity =>
+        //{
+        //    entity.HasKey(e => e.FeedbackId).HasName("PK__Feedback__7A6B2B8C35A2CDED");
+
+        //    entity.ToTable("Feedback");
+
+        //    entity.Property(e => e.FeedbackId).HasColumnName("feedback_id");
+        //    entity.Property(e => e.Comment)
+        //        .HasMaxLength(255)
+        //        .IsUnicode(false)
+        //        .HasColumnName("comment");
+        //    entity.Property(e => e.CourseId).HasColumnName("course_id");
+        //    entity.Property(e => e.FeedbackBy)
+        //        .HasMaxLength(20)
+        //        .HasColumnName("feedback_by");
+        //    entity.Property(e => e.FeedbackDate)
+        //        .HasDefaultValueSql("(getdate())")
+        //        .HasColumnType("datetime")
+        //        .HasColumnName("feedback_date");
+        //    entity.Property(e => e.Rating).HasColumnName("rating");
+        //    entity.Property(e => e.StudentId).HasColumnName("student_id");
+        //    entity.Property(e => e.TutorId).HasColumnName("tutor_id");
+
+        //    entity.HasOne(d => d.Course).WithMany(p => p.Feedbacks)
+        //        .HasForeignKey(d => d.CourseId)
+        //        .HasConstraintName("FK__Feedback__course__66603565");
+
+        //    entity.HasOne(d => d.Student).WithMany(p => p.Feedbacks)
+        //        .HasForeignKey(d => d.StudentId)
+        //        .HasConstraintName("FK__Feedback__studen__6477ECF3");
+
+        //    entity.HasOne(d => d.Tutor).WithMany(p => p.Feedbacks)
+        //        .HasForeignKey(d => d.TutorId)
+        //        .HasConstraintName("FK__Feedback__tutor___656C112C");
+        //});
         modelBuilder.Entity<Feedback>(entity =>
         {
             entity.HasKey(e => e.FeedbackId).HasName("PK__Feedback__7A6B2B8C35A2CDED");
@@ -299,6 +334,7 @@ public partial class HouseofTutorContext : DbContext
                 .HasColumnType("datetime")
                 .HasColumnName("feedback_date");
             entity.Property(e => e.Rating).HasColumnName("rating");
+            entity.Property(e => e.RequestGroupId).HasColumnName("request_group_id");
             entity.Property(e => e.StudentId).HasColumnName("student_id");
             entity.Property(e => e.TutorId).HasColumnName("tutor_id");
 
@@ -314,6 +350,7 @@ public partial class HouseofTutorContext : DbContext
                 .HasForeignKey(d => d.TutorId)
                 .HasConstraintName("FK__Feedback__tutor___656C112C");
         });
+
 
         modelBuilder.Entity<LtRoom>(entity =>
         {
@@ -1696,6 +1733,41 @@ public partial class HouseofTutorContext : DbContext
                 .HasConstraintName("FK_CourseLeave_User");
         });
 
+        //modelBuilder.Entity<Complaint>(entity =>
+        //{
+        //    entity.ToTable("Complaint", table =>
+        //    {
+        //        table.HasCheckConstraint("CK_Complaint_Status", "[status] IN ('Pending','UnderReview','Resolved','Rejected')");
+        //        table.HasCheckConstraint("CK_Complaint_NoSelfComplaint", "[complainant_user_id] <> [accused_user_id]");
+        //        table.HasCheckConstraint("CK_Complaint_Reason", "[complaint_reason] IN ('Misbehavior / Misconduct','Unprofessional Behavior','Payment Issues','Attendance Issues','Harassment / Inappropriate Behavior','Violation of Terms and Conditions','Communication Issues','Other')");
+        //        table.HasCheckConstraint("CK_Complaint_OtherReason", "([complaint_reason] <> 'Other' AND [other_reason] IS NULL) OR ([complaint_reason] = 'Other' AND [other_reason] IS NOT NULL AND LEN(LTRIM(RTRIM([other_reason]))) > 0)");
+        //    });
+        //    entity.HasKey(e => e.ComplaintId).HasName("PK_Complaint");
+        //    entity.HasIndex(e => new { e.ComplainantUserId, e.CreatedAt }, "IX_Complaint_Complainant_CreatedAt");
+        //    entity.HasIndex(e => new { e.Status, e.CreatedAt }, "IX_Complaint_Status_CreatedAt");
+        //    entity.HasIndex(e => new { e.AccusedUserId, e.CreatedAt }, "IX_Complaint_Accused_CreatedAt");
+        //    entity.HasIndex(e => e.RelatedRequestId, "IX_Complaint_RelatedRequestId");
+        //    entity.HasIndex(e => new { e.ComplainantUserId, e.AccusedUserId, e.RelatedRequestId, e.CreatedAt }, "IX_Complaint_DuplicateCheck");
+
+        //    entity.Property(e => e.ComplaintId).ValueGeneratedOnAdd().HasColumnName("complaint_id");
+        //    entity.Property(e => e.ComplainantUserId).HasColumnName("complainant_user_id");
+        //    entity.Property(e => e.AccusedUserId).HasColumnName("accused_user_id");
+        //    entity.Property(e => e.RelatedRequestId).HasColumnName("related_request_id");
+        //    entity.Property(e => e.ComplaintReason).HasMaxLength(80).IsUnicode(false).HasColumnName("complaint_reason");
+        //    entity.Property(e => e.OtherReason).HasMaxLength(200).HasColumnName("other_reason");
+        //    entity.Property(e => e.ComplaintDescription).HasMaxLength(4000).HasColumnName("complaint_description");
+        //    entity.Property(e => e.Status).HasMaxLength(20).IsUnicode(false).HasDefaultValue("Pending").HasColumnName("status");
+        //    entity.Property(e => e.AdminResponse).HasMaxLength(4000).HasColumnName("admin_response");
+        //    entity.Property(e => e.ReviewedByUserId).HasColumnName("reviewed_by_user_id");
+        //    entity.Property(e => e.CreatedAt).HasColumnType("datetime2(0)").HasDefaultValueSql("(sysutcdatetime())").HasColumnName("created_at");
+        //    entity.Property(e => e.UpdatedAt).HasColumnType("datetime2(0)").HasDefaultValueSql("(sysutcdatetime())").HasColumnName("updated_at");
+        //    entity.Property(e => e.ResolvedAt).HasColumnType("datetime2(0)").HasColumnName("resolved_at");
+
+        //    entity.HasOne<User>().WithMany().HasForeignKey(e => e.ComplainantUserId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Complaint_Complainant");
+        //    entity.HasOne<User>().WithMany().HasForeignKey(e => e.AccusedUserId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Complaint_Accused");
+        //    entity.HasOne<User>().WithMany().HasForeignKey(e => e.ReviewedByUserId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Complaint_Reviewer");
+        //    entity.HasOne<Request>().WithMany().HasForeignKey(e => e.RelatedRequestId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Complaint_Request");
+        //});
         modelBuilder.Entity<Complaint>(entity =>
         {
             entity.ToTable("Complaint", table =>
@@ -1725,12 +1797,14 @@ public partial class HouseofTutorContext : DbContext
             entity.Property(e => e.CreatedAt).HasColumnType("datetime2(0)").HasDefaultValueSql("(sysutcdatetime())").HasColumnName("created_at");
             entity.Property(e => e.UpdatedAt).HasColumnType("datetime2(0)").HasDefaultValueSql("(sysutcdatetime())").HasColumnName("updated_at");
             entity.Property(e => e.ResolvedAt).HasColumnType("datetime2(0)").HasColumnName("resolved_at");
+            entity.Property(e => e.WithdrawnAt).HasColumnType("datetime2(0)").HasColumnName("withdrawn_at");
 
             entity.HasOne<User>().WithMany().HasForeignKey(e => e.ComplainantUserId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Complaint_Complainant");
             entity.HasOne<User>().WithMany().HasForeignKey(e => e.AccusedUserId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Complaint_Accused");
             entity.HasOne<User>().WithMany().HasForeignKey(e => e.ReviewedByUserId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Complaint_Reviewer");
             entity.HasOne<Request>().WithMany().HasForeignKey(e => e.RelatedRequestId).OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_Complaint_Request");
         });
+
 
         modelBuilder.Entity<ComplaintStatusHistory>(entity =>
         {

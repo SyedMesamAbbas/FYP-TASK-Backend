@@ -45,6 +45,7 @@ public static class AttendanceBilling
     public static List<Request> LiveClasses(IReadOnlyCollection<Request> classes)
     {
         var replaced = EnrolmentFees.ReplacedClassIds(classes);
+        replaced.UnionWith(EnrolmentFees.OpenMoveIds(classes));
         return classes.Where(c => c.Status is not ("Cancelled" or "Rejected" or "Expired" or "Rescheduled")
                                   && !(c.StudyGroupId != null && c.Status == "Left")
                                   && !replaced.Contains(c.RequestId))

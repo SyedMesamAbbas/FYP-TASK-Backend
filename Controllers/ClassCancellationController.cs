@@ -106,6 +106,7 @@ public sealed class ClassCancellationController : ControllerBase
         };
         dbSet.Add(cancellation);
         booking.Status = "Cancelled";
+        await _db.CloseOpenMoves(booking);
         try
         {
             await _db.SaveChangesAsync(ct);
@@ -187,7 +188,11 @@ public sealed class ClassCancellationController : ControllerBase
         cancellation.TutorResponse = string.IsNullOrWhiteSpace(dto.Response) ? null : dto.Response.Trim();
         cancellation.DecidedAt = DateTime.UtcNow;
         // Preserve all existing booking behavior: only approved cancellation changes the class status.
-        if (approved) booking.Status = "Cancelled";
+        if (approved)
+        {
+            booking.Status = "Cancelled";
+            await _db.CloseOpenMoves(booking);
+        }
         await _db.SaveChangesAsync(ct);
 
         var studentUserId = await _db.Students.Where(s => s.StudentId == booking.StudentId)

@@ -1525,7 +1525,7 @@ public class TutorReplacementController : ControllerBase
                         r.StudentId == txEntity.StudentId &&
                         r.CourseId == txEntity.CourseId &&
                         r.TutorId == txEntity.CurrentTutorId &&
-                        (r.Status == "RequestedByStudent" || r.Status == "RequestedByTutor"))
+                        (r.Status == "RequestedByStudent" || r.Status == "RequestedByTutor" || r.Status == "AwaitingGroup"))
                     .ToListAsync();
 
                 foreach (var change in openChanges)

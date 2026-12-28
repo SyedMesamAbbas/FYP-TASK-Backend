@@ -21,6 +21,9 @@ public partial class Feedback
 
     public string? FeedbackBy { get; set; }
 
+    /// <summary>The enrolment rated; null on feedback saved before enrolments were recorded.</summary>
+    public int? RequestGroupId { get; set; }
+
     public virtual Course? Course { get; set; }
 
     public virtual Student? Student { get; set; }
