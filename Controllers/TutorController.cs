@@ -3196,6 +3196,7 @@ public partial class TutorController : ControllerBase
                 // 7. SAVE CHANGES
                 // =========================================
 
+                await db.RecordProfileChange(tutor);
                 await db.SaveChangesAsync();
 
                 // =========================================
@@ -3299,6 +3300,7 @@ public partial class TutorController : ControllerBase
                     tutor.TeachOutsideRadius = false;
                     tutor.MaximumExtendedRadius = null;
 
+                    await db.RecordProfileChange(tutor);
                     await db.SaveChangesAsync();
 
                     return Ok(new
@@ -3361,6 +3363,7 @@ public partial class TutorController : ControllerBase
                 tutor.TeachOutsideRadius = true;
                 tutor.MaximumExtendedRadius = Math.Round(extendedRadius.Value, 2);
 
+                await db.RecordProfileChange(tutor);
                 await db.SaveChangesAsync();
 
                 return Ok(new

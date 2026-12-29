@@ -9,7 +9,7 @@ namespace HouseofTutorAPI.Services;
 /// <summary>
 /// Builds performance reports without adding a performance table. Grades come
 /// from Student_Course, booked class progress from Request, attendance from the
-/// group/make-up attendance tables, and tutor notes from Feedback.
+/// group, make-up and one-to-one attendance tables, and tutor notes from Feedback.
 /// </summary>
 public sealed class PerformanceReportService
 {
@@ -93,48 +93,8 @@ public sealed class PerformanceReportService
 
         // Group attendance is included only for completed classes. A tutor can
         // see records they marked or classes they conducted.
-        IQueryable<GroupClassAttendance> groupAttendanceQuery = db.GroupClassAttendances.AsNoTracking()
-            .Where(a => a.StudentId == studentId);
-        if (tutorId.HasValue)
-        {
-            var currentTutorId = tutorId.Value;
-            groupAttendanceQuery = groupAttendanceQuery.Where(a =>
-                a.MarkedByTutorId == currentTutorId || a.GroupClass.TutorId == currentTutorId);
-        }
-
-        var groupAttendanceRows = await (
-            from a in groupAttendanceQuery
-            join c in db.GroupClasses.AsNoTracking() on a.GroupClassId equals c.GroupClassId
-            where c.Status == "Completed"
-            select new
-            {
-                c.CourseId,
-                c.ClassDate,
-                c.StartTime,
-                a.AttendanceStatus,
-                a.MarkedDate,
-                a.Remarks
-            }
-        ).ToListAsync(cancellationToken);
-
-        IQueryable<MakeupClassStudent> makeupQuery = db.MakeupClassStudents.AsNoTracking()
-            .Where(s => s.StudentId == studentId && s.InvitationStatus != "Rejected");
-        if (tutorId.HasValue)
-            makeupQuery = makeupQuery.Where(s => s.MakeupClass.TutorId == tutorId.Value);
-
-        var makeupRows = await (
-            from s in makeupQuery
-            join m in db.MakeupClasses.AsNoTracking() on s.MakeupClassId equals m.MakeupClassId
-            where m.Status == "Completed" && s.AttendanceStatus != null
-            select new
-            {
-                m.CourseId,
-                m.ClassDate,
-                m.StartTime,
-                s.AttendanceStatus,
-                s.Remarks
-            }
-        ).ToListAsync(cancellationToken);
+        // Group, make-up and one-to-one classes. A class the tutor missed is not the student's record.
+        var recordedClasses = await db.AttendanceEntries(new[] { studentId }, tutorId, cancellationToken);
 
         IQueryable<Feedback> feedbackQuery = db.Feedbacks.AsNoTracking()
             .Where(f => f.StudentId == studentId && f.CourseId.HasValue && f.FeedbackBy == "Tutor");
@@ -168,33 +128,15 @@ public sealed class PerformanceReportService
             ).ToDictionaryAsync(x => x.TutorId, x => x.Name, cancellationToken);
         }
 
-        var attendanceItems = new List<AttendanceItem>();
-        foreach (var row in groupAttendanceRows)
+        var attendanceItems = recordedClasses.Where(c => !c.TutorAbsent).Select(c => new AttendanceItem
         {
-            var classDateTime = row.ClassDate.ToDateTime(row.StartTime);
-            attendanceItems.Add(new AttendanceItem
-            {
-                CourseId = row.CourseId,
-                Status = AttendanceRules.NormalizeStatus(row.AttendanceStatus) ?? row.AttendanceStatus ?? "Unknown",
-                MarkedAt = row.MarkedDate ?? classDateTime,
-                ClassDate = row.ClassDate.ToDateTime(TimeOnly.MinValue),
-                ClassType = "Group class",
-                Remarks = row.Remarks
-            });
-        }
-        foreach (var row in makeupRows)
-        {
-            var classDateTime = row.ClassDate.ToDateTime(row.StartTime);
-            attendanceItems.Add(new AttendanceItem
-            {
-                CourseId = row.CourseId,
-                Status = AttendanceRules.NormalizeStatus(row.AttendanceStatus) ?? row.AttendanceStatus ?? "Unknown",
-                MarkedAt = classDateTime,
-                ClassDate = row.ClassDate.ToDateTime(TimeOnly.MinValue),
-                ClassType = "Make-up class",
-                Remarks = row.Remarks
-            });
-        }
+            CourseId = c.CourseId,
+            Status = c.Status,
+            MarkedAt = c.MarkedAt,
+            ClassDate = c.Date.ToDateTime(TimeOnly.MinValue),
+            ClassType = c.ClassType,
+            Remarks = c.Remarks
+        }).ToList();
 
         var courseIds = new HashSet<int>();
         void AddCourse(int? courseId)
@@ -203,8 +145,7 @@ public sealed class PerformanceReportService
         }
         foreach (var row in courseRows) AddCourse(row.CourseId);
         foreach (var row in requestRows) AddCourse(row.CourseId);
-        foreach (var row in groupAttendanceRows) AddCourse(row.CourseId);
-        foreach (var row in makeupRows) AddCourse(row.CourseId);
+        foreach (var row in recordedClasses) AddCourse(row.CourseId);
         foreach (var row in feedbackRows) AddCourse(row.CourseId);
 
         var courseIdList = courseIds.ToList();

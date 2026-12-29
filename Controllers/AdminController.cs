@@ -13,7 +13,7 @@ namespace HouseofTutorAPI.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize(Roles = "Admin")]
-    public class AdminController : ControllerBase
+    public partial class AdminController : ControllerBase
     {
         private readonly HouseofTutorContext db;
 
@@ -191,15 +191,21 @@ namespace HouseofTutorAPI.Controllers
                 .FirstOrDefaultAsync(t => t.TutorId == id);
             if (tutor == null) return NotFound(new { message = "Tutor not found." });
 
+            SetTutorBlocked(tutor);
+
+            await db.SaveChangesAsync();
+            return Ok(new { success = true, message = "Tutor blocked. They may sign in only to request restoration.", accountStatus = "Blocked" });
+        }
+
+        // Also used when a monitoring case is suspended. The caller saves.
+        private static void SetTutorBlocked(Tutor tutor)
+        {
             tutor.Status = "Blocked";
             if (tutor.User != null)
             {
                 tutor.User.AccountStatus = "Blocked";
                 tutor.User.AccountStatusChangedAt = DateTime.UtcNow;
             }
-
-            await db.SaveChangesAsync();
-            return Ok(new { success = true, message = "Tutor blocked. They may sign in only to request restoration.", accountStatus = "Blocked" });
         }
 
         //get only approved Tutor's

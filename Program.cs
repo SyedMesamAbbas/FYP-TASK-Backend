@@ -112,6 +112,7 @@ builder.Services.AddScoped<PerformanceReportService>();
 builder.Services.AddScoped<EarningsService>();
 builder.Services.AddScoped<AcademicReportBuilder>();
 builder.Services.AddScoped<AcademicNotifications>();
+builder.Services.AddScoped<StudyPlanService>();
 builder.Services.AddSingleton<SubmissionStorage>();
 builder.Services.AddSingleton<QuestionFileStorage>();
 builder.Services.AddSingleton<ProtectedFiles>();

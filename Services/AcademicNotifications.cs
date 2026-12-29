@@ -129,6 +129,40 @@ public sealed class AcademicNotifications
             $"performance:low:{studentId}:{courseId}:{PakistanTime.Now():yyyyMM}");
     });
 
+    /// <summary>
+    /// Tells a tutor about a student with a high risk or a sharp decline. Needs a recent result, is
+    /// sent once for each latest result, and at most once a month per student and subject.
+    /// </summary>
+    public async Task SendEarlyWarnings(CancellationToken ct)
+    {
+        var now = PakistanTime.Now();
+        var since = DateOnly.FromDateTime(now).AddDays(-PerformanceInsights.InactiveDays);
+        var tutors = await db.Tutors.AsNoTracking()
+            .Where(t => t.UserId != null && (t.Status == "Approved" || t.Status == "Active")
+                        && db.AssessmentStudents.Any(s => s.Assessment.TutorId == t.TutorId
+                            && s.ResultPublishedAt != null && s.Assessment.AssessmentDate >= since))
+            .Select(t => new { t.TutorId, UserId = t.UserId!.Value }).ToListAsync(ct);
+        // Notification times are UTC; Pakistan is always five hours ahead.
+        var month = new DateTime(now.Year, now.Month, 1).AddHours(-5);
+        foreach (var tutor in tutors)
+        {
+            var sent = await db.Notifications.AsNoTracking()
+                .Where(n => n.UserId == tutor.UserId && n.CreatedAt >= month && n.DedupeKey!.StartsWith("performance:risk:"))
+                .Select(n => n.DedupeKey!).ToListAsync(ct);
+            foreach (var student in await db.Insights(null, tutor.TutorId, ct))
+            foreach (var subject in student.Subjects.Where(s => s.Risk == PerformanceInsights.High || s.SharpDecline))
+            {
+                if (subject.LatestDate < since) continue;
+                var prefix = $"performance:risk:{tutor.TutorId}:{student.StudentId}:{subject.CourseId}:";
+                if (sent.Any(key => key.StartsWith(prefix))) continue;
+                await notifications.CreateAsync(tutor.UserId, "PerformanceBelowThreshold",
+                    subject.Risk == PerformanceInsights.High ? "Early warning: high risk" : "Early warning: results declined",
+                    Cut($"{student.StudentName}, {subject.CourseTitle}: {string.Join(" ", subject.Reasons)}", 1000),
+                    prefix + subject.LatestAssessmentId, actionRoute: "EarlyWarnings", ct: ct);
+            }
+        }
+    }
+
     /// <summary>Deadline reminders and last month's progress report for parents.</summary>
     public async Task SendScheduled(CancellationToken ct)
     {
@@ -195,6 +229,26 @@ public sealed class AcademicReminderService : BackgroundService
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     logger.LogError(ex, "Academic reminders failed; they will be retried.");
+                }
+                try
+                {
+                    using var scope = scopes.CreateScope();
+                    await scope.ServiceProvider.GetRequiredService<AcademicNotifications>()
+                        .SendEarlyWarnings(stoppingToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Early warnings failed; they will be retried.");
+                }
+                // Separate scope and handler, so a study plan problem never affects the reminders above.
+                try
+                {
+                    using var scope = scopes.CreateScope();
+                    await scope.ServiceProvider.GetRequiredService<StudyPlanService>().RunScheduled(stoppingToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Study plan updates failed; they will be retried.");
                 }
             } while (await timer.WaitForNextTickAsync(stoppingToken));
         }

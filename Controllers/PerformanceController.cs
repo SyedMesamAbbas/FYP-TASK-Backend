@@ -68,6 +68,76 @@ public sealed class PerformanceController : ControllerBase
         return report == null ? NotFound(new { message = "Student not found." }) : Ok(report);
     }
 
+    // ---- Performance insights and early warnings (read-only, see Services/PerformanceInsights.cs)
+
+    private ObjectResult Denied(string message) => StatusCode(403, new { message });
+
+    /// <summary>Trend, risk level, reasons and advice for the signed-in student.</summary>
+    [HttpGet("mine/insights")]
+    [Authorize(Roles = "Student")]
+    public async Task<IActionResult> MyInsights(CancellationToken cancellationToken)
+    {
+        var studentId = await db.StudentIdOf(User.UserId());
+        return studentId == null
+            ? NotFound(new { message = "Student not found." })
+            : Ok(ForFamily((await db.Insights(new[] { studentId.Value }, null, cancellationToken)).First()));
+    }
+
+    /// <summary>The same view for a parent's linked child.</summary>
+    [HttpGet("children/{studentId:int}/insights")]
+    [Authorize(Roles = "Parent")]
+    public async Task<IActionResult> ChildInsights(int studentId, CancellationToken cancellationToken)
+    {
+        if (!(await db.ChildIds(User.UserId() ?? 0)).Contains(studentId))
+            return Denied("This student does not belong to you.");
+        return Ok(ForFamily((await db.Insights(new[] { studentId }, null, cancellationToken)).First()));
+    }
+
+    /// <summary>One of the tutor's students, from the tutor's own subjects, assessments and classes.</summary>
+    [HttpGet("students/{studentId:int}/insights")]
+    [Authorize(Roles = "Tutor")]
+    public async Task<IActionResult> StudentInsights(int studentId, CancellationToken cancellationToken)
+    {
+        var tutor = await db.ActiveTutor(User.UserId());
+        if (tutor == null || !await performance.CanAccessStudent(tutor.TutorId, studentId, cancellationToken))
+            return Denied("This student is not enrolled with you.");
+        return Ok((await db.Insights(new[] { studentId }, tutor.TutorId, cancellationToken)).First());
+    }
+
+    /// <summary>All the tutor's students, one row per subject, highest risk first.</summary>
+    [HttpGet("warnings")]
+    [Authorize(Roles = "Tutor")]
+    public async Task<IActionResult> Warnings(CancellationToken cancellationToken)
+    {
+        var tutor = await db.ActiveTutor(User.UserId());
+        if (tutor == null) return Denied("Only an approved tutor can view this.");
+        var students = await db.Insights(null, tutor.TutorId, cancellationToken);
+        return Ok(new
+        {
+            totalStudents = students.Count,
+            highRisk = students.Count(s => s.Risk == PerformanceInsights.High),
+            moderateRisk = students.Count(s => s.Risk == PerformanceInsights.Moderate),
+            items = students.SelectMany(s => s.Subjects.Select(x => (Student: s, Subject: x)))
+                .OrderBy(x => PerformanceInsights.Rank(x.Subject.Risk)).ThenByDescending(x => x.Subject.Points)
+                .ThenBy(x => x.Student.StudentName).ThenBy(x => x.Subject.CourseTitle)
+                .Select(x => new
+                {
+                    x.Student.StudentId, x.Student.StudentName, x.Subject.CourseId, x.Subject.CourseTitle,
+                    x.Subject.Risk, x.Subject.Trend, x.Subject.Results, x.Subject.LastResultsAverage,
+                    x.Subject.AttendancePercentage, x.Subject.AttendanceRecords, x.Subject.Reasons, x.Subject.Note,
+                    x.Subject.Actions,
+                    weakTopics = x.Subject.Topics.Where(PerformanceInsights.NeedsWork)
+                        .Select(t => new { t.TopicId, t.TopicName, t.Status, t.Latest })
+                })
+        });
+    }
+
+    /// <summary>The advice written for tutors is not sent to students and parents.</summary>
+    private static StudentInsight ForFamily(StudentInsight insight) => insight with
+    {
+        Subjects = insight.Subjects.Select(s => s with { Actions = new List<string>() }).ToList()
+    };
+
     private async Task<Tutor?> CurrentTutor(CancellationToken cancellationToken)
     {
         var userId = User.UserId();
