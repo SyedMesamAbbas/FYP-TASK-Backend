@@ -3,10 +3,12 @@ using HouseofTutorAPI.Services;
 using HouseofTutorAPI.Hubs;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using System.Text;
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -101,6 +103,24 @@ builder.Services.AddCors(options =>
 
 // SERVICES
 builder.Services.AddMemoryCache();
+
+// Limits per visitor for the public verification endpoints only (VerificationController).
+// Every other endpoint has no limit, as before.
+builder.Services.AddRateLimiter(options =>
+{
+    void PerMinute(string policy, int requests) => options.AddPolicy(policy, context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            policy + context.Connection.RemoteIpAddress,
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = requests, Window = TimeSpan.FromMinutes(1) }));
+    PerMinute("verify-student", 10);
+    PerMinute("verify-courses", 30);
+
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, ct) =>
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new { message = "Too many requests. Please wait a minute and try again." }, ct);
+});
+
 builder.Services.AddHttpClient<GeoService>();
 builder.Services.AddHttpClient<ITravelTimeService, TravelTimeService>(client =>
 {
@@ -113,6 +133,8 @@ builder.Services.AddScoped<EarningsService>();
 builder.Services.AddScoped<AcademicReportBuilder>();
 builder.Services.AddScoped<AcademicNotifications>();
 builder.Services.AddScoped<StudyPlanService>();
+builder.Services.AddScoped<LessonPlanService>();
+builder.Services.AddScoped<LessonReminders>();
 builder.Services.AddSingleton<SubmissionStorage>();
 builder.Services.AddSingleton<QuestionFileStorage>();
 builder.Services.AddSingleton<ProtectedFiles>();
@@ -144,6 +166,7 @@ app.UseCors("AllowReactNative");
 app.UseAuthentication();
 app.UseMiddleware<AccountStatusMiddleware>();
 app.UseAuthorization();
+app.UseRateLimiter(); // acts only on endpoints with [EnableRateLimiting]
 
 app.MapControllers();
 app.MapHub<ChatHub>("/hubs/chat");

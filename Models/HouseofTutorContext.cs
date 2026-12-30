@@ -67,6 +67,8 @@ public partial class HouseofTutorContext : DbContext
 
     public virtual DbSet<TutorCourseLevel> TutorCourseLevels { get; set; }
 
+    public virtual DbSet<TutorExtraSkill> TutorExtraSkills { get; set; }
+
     public virtual DbSet<TutorRecommendation> TutorRecommendations { get; set; }
 
     public virtual DbSet<StudentFriend> StudentFriends { get; set; }
@@ -129,6 +131,9 @@ public partial class HouseofTutorContext : DbContext
     public virtual DbSet<AssessmentSubmissionFile> AssessmentSubmissionFiles { get; set; } = null!;
     public virtual DbSet<AssessmentMarkCorrection> AssessmentMarkCorrections { get; set; } = null!;
     public virtual DbSet<AcademicSetting> AcademicSettings { get; set; } = null!;
+    public virtual DbSet<QuizQuestion> QuizQuestions { get; set; } = null!;
+    public virtual DbSet<QuizAnswer> QuizAnswers { get; set; } = null!;
+    public virtual DbSet<CourseCertificate> CourseCertificates { get; set; } = null!;
     public virtual DbSet<IndividualClassAttendance> IndividualClassAttendances { get; set; } = null!;
 
     public virtual DbSet<IndividualClassTopic> IndividualClassTopics { get; set; } = null!;
@@ -1053,6 +1058,25 @@ public partial class HouseofTutorContext : DbContext
             entity.Property(e => e.HourlyRate).HasPrecision(10, 2).HasColumnName("hourly_rate");
             entity.HasOne<Tutor>().WithMany().HasForeignKey(e => e.TutorId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<Course>().WithMany().HasForeignKey(e => e.CourseId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TutorExtraSkill>(entity =>
+        {
+            entity.ToTable("Tutor_Extra_Skill");
+            entity.HasKey(e => e.SkillId);
+            entity.Property(e => e.SkillId).HasColumnName("skill_id");
+            entity.Property(e => e.TutorId).HasColumnName("tutor_id");
+            entity.Property(e => e.CourseId).HasColumnName("course_id");
+            entity.Property(e => e.SkillName).HasMaxLength(150).HasColumnName("skill_name");
+            entity.Property(e => e.CertificateDone).HasColumnName("certificate_done");
+            entity.Property(e => e.CertificateFileName).HasMaxLength(255).HasColumnName("certificate_file_name");
+            entity.Property(e => e.CertificateFilePath).HasMaxLength(500).IsUnicode(false).HasColumnName("certificate_file_path");
+            entity.Property(e => e.DiplomaDone).HasColumnName("diploma_done");
+            entity.Property(e => e.DiplomaFileName).HasMaxLength(255).HasColumnName("diploma_file_name");
+            entity.Property(e => e.DiplomaFilePath).HasMaxLength(500).IsUnicode(false).HasColumnName("diploma_file_path");
+            entity.Property(e => e.CreatedDate).HasColumnType("datetime2(0)").HasColumnName("created_date");
+            entity.HasOne<TutorCourse>().WithMany().HasForeignKey(e => new { e.TutorId, e.CourseId })
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<AgreedRate>(entity =>
@@ -2253,6 +2277,60 @@ public partial class HouseofTutorContext : DbContext
             e.Property(x => x.RetakePolicy).HasColumnName("retake_policy").HasMaxLength(10).IsUnicode(false);
             e.Property(x => x.UpdatedByUserId).HasColumnName("updated_by_user_id");
             e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("datetime2(0)");
+        });
+
+        // Course completion quizzes have their own screens. These filters keep them out of every
+        // other assessment list, average, warning and report; Services/FinalQuiz.cs looks past them.
+        modelBuilder.Entity<Assessment>().HasQueryFilter(a => a.AssessmentType != Services.FinalQuiz.Type);
+        modelBuilder.Entity<AssessmentStudent>().HasQueryFilter(s => s.Assessment.AssessmentType != Services.FinalQuiz.Type);
+
+        modelBuilder.Entity<QuizQuestion>(e =>
+        {
+            e.ToTable("Quiz_Question");
+            e.HasKey(x => x.QuestionId);
+            e.Property(x => x.QuestionId).HasColumnName("question_id");
+            e.Property(x => x.AssessmentId).HasColumnName("assessment_id");
+            e.Property(x => x.TopicId).HasColumnName("topic_id");
+            e.Property(x => x.QuestionOrder).HasColumnName("question_order");
+            e.Property(x => x.QuestionText).HasColumnName("question_text").HasMaxLength(1000);
+            e.Property(x => x.OptionA).HasColumnName("option_a").HasMaxLength(300);
+            e.Property(x => x.OptionB).HasColumnName("option_b").HasMaxLength(300);
+            e.Property(x => x.OptionC).HasColumnName("option_c").HasMaxLength(300);
+            e.Property(x => x.OptionD).HasColumnName("option_d").HasMaxLength(300);
+            e.Property(x => x.CorrectOption).HasColumnName("correct_option").HasColumnType("char(1)");
+        });
+
+        modelBuilder.Entity<QuizAnswer>(e =>
+        {
+            e.ToTable("Quiz_Answer");
+            e.HasKey(x => x.AnswerId);
+            e.Property(x => x.AnswerId).HasColumnName("answer_id");
+            e.Property(x => x.AssessmentStudentId).HasColumnName("assessment_student_id");
+            e.Property(x => x.QuestionId).HasColumnName("question_id");
+            e.Property(x => x.SelectedOption).HasColumnName("selected_option").HasColumnType("char(1)");
+            e.Property(x => x.IsCorrect).HasColumnName("is_correct");
+            e.HasIndex(x => new { x.AssessmentStudentId, x.QuestionId }).IsUnique();
+        });
+
+        modelBuilder.Entity<CourseCertificate>(e =>
+        {
+            e.ToTable("Course_Certificate");
+            e.HasKey(x => x.CertificateId);
+            e.Property(x => x.CertificateId).HasColumnName("certificate_id");
+            e.Property(x => x.CertificateNumber).HasColumnName("certificate_number").HasMaxLength(20).IsUnicode(false);
+            e.Property(x => x.StudentId).HasColumnName("student_id");
+            e.Property(x => x.CourseId).HasColumnName("course_id");
+            e.Property(x => x.TutorId).HasColumnName("tutor_id");
+            e.Property(x => x.AssessmentStudentId).HasColumnName("assessment_student_id");
+            e.Property(x => x.StudentName).HasColumnName("student_name").HasMaxLength(200);
+            e.Property(x => x.CourseName).HasColumnName("course_name").HasMaxLength(200);
+            e.Property(x => x.TutorName).HasColumnName("tutor_name").HasMaxLength(200);
+            e.Property(x => x.ObtainedMarks).HasColumnName("obtained_marks").HasPrecision(7, 2);
+            e.Property(x => x.TotalMarks).HasColumnName("total_marks").HasPrecision(7, 2);
+            e.Property(x => x.Percentage).HasColumnName("percentage").HasPrecision(5, 2);
+            e.Property(x => x.IssuedAt).HasColumnName("issued_at").HasColumnType("datetime2(0)");
+            e.HasIndex(x => x.CertificateNumber).IsUnique();
+            e.HasIndex(x => new { x.StudentId, x.CourseId }).IsUnique();
         });
 
         modelBuilder.Entity<IndividualClassAttendance>(entity =>

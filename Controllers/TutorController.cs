@@ -1804,6 +1804,9 @@ public partial class TutorController : ControllerBase
                 var coursesForEvidence =
                     new List<(TutorCourse TutorCourse, IFormFile File)>();
 
+                var extraSkills =
+                    new List<(int CourseId, List<ExtraSkillDto> Sent, List<TutorExtraSkill> Saved)>();
+
                 int added = 0;
                 int resubmitted = 0;
                 int skipped = 0;
@@ -2286,6 +2289,22 @@ public partial class TutorController : ControllerBase
                     }
 
                     // =====================================
+                    // EXTRA SKILLS (OPTIONAL)
+                    // Skills saved earlier for a resubmitted subject stay.
+                    // =====================================
+
+                    if (item.ExtraSkills is { Count: > 0 })
+                    {
+                        var savedSkills = await db.SubjectSkills(tutor.TutorId, item.CourseId);
+                        var skillError = ExtraSkills.Check(item.ExtraSkills, savedSkills, keepOthers: true);
+
+                        if (skillError != null)
+                            return BadRequest(new { success = false, message = skillError });
+
+                        extraSkills.Add((item.CourseId, item.ExtraSkills, savedSkills));
+                    }
+
+                    // =====================================
                     // 14. KEEP TRANSCRIPT FOR UPLOAD
                     // =====================================
 
@@ -2390,6 +2409,12 @@ public partial class TutorController : ControllerBase
                         });
                 }
 
+                var unusedSkillFiles = new List<string>();
+
+                foreach (var (skillCourseId, sent, saved) in extraSkills)
+                    unusedSkillFiles.AddRange(await db.SetExtraSkills(WebRoot, tutor.TutorId, skillCourseId,
+                        sent, saved, keepOthers: true, savedFilePaths));
+
                 // =========================================
                 // 19. SAVE EVIDENCE
                 // =========================================
@@ -2401,6 +2426,8 @@ public partial class TutorController : ControllerBase
                 // =========================================
 
                 await transaction.CommitAsync();
+
+                ExtraSkills.DeleteFiles(unusedSkillFiles);
 
                 // =========================================
                 // 21. SUCCESS RESPONSE
@@ -2540,6 +2567,63 @@ public partial class TutorController : ControllerBase
             await db.SaveChangesAsync();
 
             return Ok(new { success = true, message = "Levels saved." });
+        }
+
+        private string WebRoot =>
+            _environment.WebRootPath ?? Path.Combine(_environment.ContentRootPath, "wwwroot");
+
+        /// <summary>
+        /// Saves the full list of extra skills of a subject already added. A document stays unless the
+        /// tutor replaces it, unticks its box or removes the skill.
+        /// </summary>
+        [Authorize]
+        [HttpPut("extra-skills/{courseId}")]
+        [Consumes("multipart/form-data")]
+        public async Task<IActionResult> SetExtraSkills(int courseId, [FromForm] SaveExtraSkillsDto dto)
+        {
+            var userId = User.UserId();
+            var tutor = await db.Tutors.FirstOrDefaultAsync(t => t.UserId == userId);
+
+            if (userId == null || tutor == null)
+                return NotFound(new { message = "Tutor not found." });
+
+            if (string.Equals(tutor.Status, "Blocked", StringComparison.OrdinalIgnoreCase))
+                return StatusCode(403, new { message = "Your account is blocked. You cannot change courses." });
+
+            if (!await db.TutorCourses.AnyAsync(tc => tc.TutorId == tutor.TutorId && tc.CourseId == courseId))
+                return NotFound(new { message = "Add this subject before adding extra skills." });
+
+            var sent = dto.Skills ?? new List<ExtraSkillDto>();
+
+            if (dto.SkillCount != sent.Count)
+                return BadRequest(new { message = "The extra skills were not received completely. Please try again." });
+
+            var saved = await db.SubjectSkills(tutor.TutorId, courseId);
+            var error = ExtraSkills.Check(sent, saved, keepOthers: false);
+
+            if (error != null)
+                return BadRequest(new { message = error });
+
+            var written = new List<string>();
+
+            try
+            {
+                var unused = await db.SetExtraSkills(WebRoot, tutor.TutorId, courseId, sent, saved,
+                    keepOthers: false, written);
+                await db.SaveChangesAsync();
+                ExtraSkills.DeleteFiles(unused);
+            }
+            catch (Exception ex)
+            {
+                ExtraSkills.DeleteFiles(written);
+                return StatusCode(500, new
+                {
+                    message = "Error saving extra skills.",
+                    error = ex.InnerException?.Message ?? ex.Message
+                });
+            }
+
+            return Ok(new { success = true, message = "Extra skills saved." });
         }
 
         [Authorize]
@@ -2801,7 +2885,10 @@ public partial class TutorController : ControllerBase
                         {
                             course_id = x.Key.CourseId,
                             levels = x.Value.Select(l => new { level = l.Level, hourly_rate = l.HourlyRate })
-                        })
+                        }),
+
+                    extra_skills = (await db.ExtraSkillsFor(new[] { tutor.TutorId }, verifiedOnly: false))
+                        .GetValueOrDefault(tutor.TutorId) ?? new List<ExtraSkillInfo>()
                 });
             }
             catch (Exception ex)
@@ -6465,6 +6552,9 @@ public partial class TutorController : ControllerBase
         public bool? LabCompleted { get; set; }
 
         public IFormFile? TranscriptFile { get; set; }
+
+        // Optional.
+        public List<ExtraSkillDto>? ExtraSkills { get; set; }
     }
 
     public class TutorClassDto

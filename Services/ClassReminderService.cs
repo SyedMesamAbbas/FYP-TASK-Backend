@@ -76,6 +76,22 @@ namespace HouseofTutorAPI.Services
                         "Error processing class reminders.");
                 }
 
+                // Lesson plan reminders. A problem here never stops the class reminders.
+                try
+                {
+                    using var scope = _scopeFactory.CreateScope();
+                    await scope.ServiceProvider.GetRequiredService<LessonReminders>()
+                        .Run(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error processing lesson plan reminders.");
+                }
+
                 try
                 {
                     await Task.Delay(

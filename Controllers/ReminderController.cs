@@ -134,7 +134,7 @@ namespace HouseofTutorAPI.Controllers
             // (both accepted => nothing can ever be sent again)
             // ================================================
             var allReminders = await db.ClassReminders
-                .Where(r => r.RequestId == dto.RequestId)
+                .Where(r => r.RequestId == dto.RequestId && r.RecipientRole != LessonReminders.Role)
                 .ToListAsync();
 
             bool bothAccepted =
@@ -305,7 +305,7 @@ namespace HouseofTutorAPI.Controllers
         public async Task<IActionResult> Status(int requestId)
         {
             var reminders = await db.ClassReminders
-                .Where(r => r.RequestId == requestId)
+                .Where(r => r.RequestId == requestId && r.RecipientRole != LessonReminders.Role)
                 .ToListAsync();
 
             if (reminders.Count == 0)

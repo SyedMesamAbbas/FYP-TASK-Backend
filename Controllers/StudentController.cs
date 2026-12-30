@@ -1494,6 +1494,9 @@ namespace HouseofTutorAPI.Controllers
                     travelDestinations,
                     HttpContext?.RequestAborted ?? CancellationToken.None);
 
+                var extraSkills = await db.ExtraSkillsFor(
+                    eligibleTutors.Select(e => e.Item.TutorId).ToList(), verifiedOnly: true);
+
                 var result = eligibleTutors
                     .Select(e =>
                     {
@@ -1649,6 +1652,8 @@ namespace HouseofTutorAPI.Controllers
                             is_previous_tutor = ratedTutors.ContainsKey(x.TutorId),
                             my_rating = ratedTutors.GetValueOrDefault(x.TutorId)?.Rating,
                             my_rated_course = ratedTutors.GetValueOrDefault(x.TutorId)?.CourseTitle,
+                            extra_skills = extraSkills.GetValueOrDefault(x.TutorId)
+                                ?? new List<ExtraSkillInfo>(),
                             schedule_match = ratedTutors.ContainsKey(x.TutorId)
                                 ? ScheduleMatch(x.CommonSlots, requiredSlotsPerWeek)
                                 : null
@@ -3209,6 +3214,9 @@ namespace HouseofTutorAPI.Controllers
                     }
                 }
 
+                var extraSkills = await db.ExtraSkillsFor(
+                    tutorsWithCommonSlots.Select(x => x.TutorId).ToList(), verifiedOnly: true);
+
                 var result = tutorsWithCommonSlots
                     .Select(x =>
                     {
@@ -3332,6 +3340,8 @@ namespace HouseofTutorAPI.Controllers
                             is_previous_tutor = ratedTutors.ContainsKey(x.TutorId),
                             my_rating = ratedTutors.GetValueOrDefault(x.TutorId)?.Rating,
                             my_rated_course = ratedTutors.GetValueOrDefault(x.TutorId)?.CourseTitle,
+                            extra_skills = extraSkills.GetValueOrDefault(x.TutorId)
+                                ?? new List<ExtraSkillInfo>(),
                             schedule_match = ratedTutors.ContainsKey(x.TutorId)
                                 ? ScheduleMatch(x.CommonSlots, requiredSlotsPerWeek)
                                 : null

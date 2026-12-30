@@ -23,6 +23,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Assets\logo.png" LogicalName="logo.png" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Folder Include="wwwroot\tutor-transcripts\" />
   </ItemGroup>
 

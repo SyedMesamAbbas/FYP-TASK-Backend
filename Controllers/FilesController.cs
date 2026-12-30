@@ -77,6 +77,9 @@ namespace HouseofTutorAPI.Controllers
                 return tutorId != null && await db.TutorCourseEvidences.AnyAsync(e =>
                     e.TutorId == tutorId && e.FilePath.EndsWith(bare));
 
+            if (path.StartsWith(ExtraSkills.Folder, StringComparison.OrdinalIgnoreCase))
+                return await db.MaySeeExtraSkillFile(path, userId);
+
             return false;
         }
     }
