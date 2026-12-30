@@ -87,6 +87,8 @@ builder.Services.AddDbContext<HouseofTutorContext>(options =>
     options.UseSqlServer(
         builder.Configuration.GetConnectionString("dbcs")
     );
+
+    options.AddInterceptors(new NotificationPreferenceInterceptor());
 });
 
 // CORS
@@ -133,6 +135,7 @@ builder.Services.AddScoped<EarningsService>();
 builder.Services.AddScoped<AcademicReportBuilder>();
 builder.Services.AddScoped<AcademicNotifications>();
 builder.Services.AddScoped<StudyPlanService>();
+builder.Services.AddScoped<LearningGoalService>();
 builder.Services.AddScoped<LessonPlanService>();
 builder.Services.AddScoped<LessonReminders>();
 builder.Services.AddSingleton<SubmissionStorage>();

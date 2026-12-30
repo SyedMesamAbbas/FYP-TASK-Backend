@@ -96,7 +96,8 @@ namespace HouseofTutorAPI.Controllers
                         || await db.MakeupClassTopics.AnyAsync(x => x.TopicId == topicId)
                         || await db.AssessmentTopics.AnyAsync(x => x.TopicId == topicId)
                         || await db.InStudyPlan(topicId)
-                        || await db.InLessonPlan(topicId);
+                        || await db.InLessonPlan(topicId)
+                        || await db.InClassFeedback(topicId);
             if (used)
             {
                 // Class history refers to it, so keep the row and hide it from new classes.

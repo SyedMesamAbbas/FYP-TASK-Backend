@@ -250,6 +250,15 @@ public sealed class AcademicReminderService : BackgroundService
                 {
                     logger.LogError(ex, "Study plan updates failed; they will be retried.");
                 }
+                try
+                {
+                    using var scope = scopes.CreateScope();
+                    await scope.ServiceProvider.GetRequiredService<LearningGoalService>().RunScheduled(stoppingToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Learning goal checks failed; they will be retried.");
+                }
             } while (await timer.WaitForNextTickAsync(stoppingToken));
         }
         catch (OperationCanceledException) { }

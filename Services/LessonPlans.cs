@@ -118,8 +118,8 @@ public sealed class LessonPlanService
     // ------------------------------------------------------------------ Loading
 
     /// <summary>The classes and plans of one tutor, or of every tutor. Includes the earlier lessons of
-    /// a course that was moved to this tutor.</summary>
-    private async Task<LessonBook> Load(int? tutorId)
+    /// a course that was moved to this tutor. Only reads; class feedback uses it too.</summary>
+    public async Task<LessonBook> Load(int? tutorId)
     {
         var live = db.Requests.AsNoTracking().Where(r => r.StudentId != null && r.TutorId != null && r.CourseId != null
             && r.ClassDate != null && (r.Status == "Accepted" || r.Status == "Complete"));
