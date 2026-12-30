@@ -23,6 +23,7 @@ public sealed class NotificationService
     public Task TryNotifyPaymentConfirmedAsync(int paymentId, CancellationToken ct = default, string confirmedBy = "the tutor") => Safe(() => NotifyPaymentConfirmedAsync(paymentId, ct, confirmedBy));
     public Task TryNotifyEarningAddedAsync(int requestId, CancellationToken ct = default) => Safe(() => NotifyEarningAddedAsync(requestId, ct));
     public Task TryNotifyPaymentRejectedAsync(int paymentId, string? rejectionReason, CancellationToken ct = default) => Safe(() => NotifyPaymentRejectedAsync(paymentId, rejectionReason, ct));
+    public Task TryNotifyAnnouncementAsync(int announcementId, CancellationToken ct = default) => Safe(() => NotifyAnnouncementAsync(announcementId, ct));
     public Task TryCreateAsync(int userId, string type, string title, string message, string dedupeKey, string? actionRoute = null, int? actionId = null) =>
         Safe(() => CreateAsync(userId, type, title, message, dedupeKey, actionRoute: actionRoute, actionId: actionId));
 
@@ -70,6 +71,53 @@ public sealed class NotificationService
         {
             foreach (var entry in _db.ChangeTracker.Entries<Notification>().Where(e => e.State == EntityState.Added).ToList())
                 entry.State = EntityState.Detached;
+            throw;
+        }
+    }
+
+    /// <summary>Notifies everyone who can read the announcement (same rule as AnnouncementController.GetAll), once each.</summary>
+    public async Task NotifyAnnouncementAsync(int announcementId, CancellationToken ct = default)
+    {
+        var a = await _db.Announcements.AsNoTracking().FirstOrDefaultAsync(x => x.AnnouncementId == announcementId, ct);
+        if (a == null) return;
+
+        // Parents also read what their children were told.
+        string[] roles = a.Audience switch
+        {
+            "All" => new[] { "Student", "Tutor", "Parent" },
+            "Student" => new[] { "Student", "Parent" },
+            _ => new[] { a.Audience }
+        };
+
+        // Only active accounts can open announcements. Anyone already notified is skipped.
+        var userIds = await _db.Users.AsNoTracking()
+            .Where(u => roles.Contains(u.Role) && u.AccountStatus == "Active"
+                        && !_db.Notifications.Any(n => n.UserId == u.UserId
+                            && n.NotificationType == "Announcement" && n.ActionId == announcementId))
+            .Select(u => u.UserId).ToListAsync(ct);
+        if (userIds.Count == 0) return;
+
+        var rows = userIds.Select(userId => new Notification
+        {
+            UserId = userId,
+            NotificationType = "Announcement",
+            Title = a.Title,
+            Message = a.Message,
+            IsRead = false,
+            CreatedAt = DateTime.UtcNow,
+            DedupeKey = $"announcement:{announcementId}:{userId}",
+            ActionRoute = "Announcements",
+            ActionId = announcementId
+        }).ToList();
+        _db.Notifications.AddRange(rows);
+
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch
+        {
+            foreach (var row in rows) _db.Entry(row).State = EntityState.Detached;
             throw;
         }
     }

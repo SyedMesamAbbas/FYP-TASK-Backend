@@ -252,7 +252,7 @@ namespace HouseofTutorAPI.Controllers
 
                 ).ToListAsync();
 
-                return Ok(classes);
+                return Ok(await WithGroupsAndRooms(classes, studentId, courseId));
             }
             catch (Exception ex)
             {
@@ -261,6 +261,54 @@ namespace HouseofTutorAPI.Controllers
                     message = ex.Message
                 });
             }
+        }
+
+        /// <summary>Adds the classes of study groups the child joined, and the LT room of every class.</summary>
+        private async Task<List<ParentChildClassesDto>> WithGroupsAndRooms(List<ParentChildClassesDto> classes,
+            int studentId, int? courseId)
+        {
+            var known = classes.Select(c => c.RequestId).ToHashSet();
+            var groups = await db.StudyGroups.AsNoTracking()
+                .Where(g => (courseId == null || g.CourseId == courseId)
+                            && g.Status != "Completed" && g.Status != "Cancelled"
+                            && db.StudyGroupMembers.Any(m => m.StudyGroupId == g.StudyGroupId
+                                && m.StudentId == studentId && m.Status == "Active"))
+                .ToListAsync();
+            var groupClassIds = new List<int>();
+            foreach (var g in groups)
+                groupClassIds.AddRange((await db.ScheduledClasses(g)).Select(c => c.RequestId).Where(known.Add));
+
+            classes.AddRange(await (
+                from r in db.Requests
+                join t in db.Tutors on r.TutorId equals t.TutorId
+                join u in db.Users on t.UserId equals u.UserId
+                join c in db.Courses on r.CourseId equals c.CourseId
+                where groupClassIds.Contains(r.RequestId)
+                select new ParentChildClassesDto
+                {
+                    RequestId = r.RequestId,
+                    TutorId = t.TutorId,
+                    TutorName = u.FullName,
+                    TutorEmail = u.Email,
+                    TutorPhone = u.Phone,
+                    CourseId = c.CourseId,
+                    CourseName = c.CourseTitle,
+                    RequestDate = r.RequestDate,
+                    Status = r.Status,
+                    Day = r.Day,
+                    Time = r.Time,
+                    ClassDate = r.ClassDate,
+                    RequestType = r.RequestType,
+                    ParentRequestId = r.ParentRequestId
+                }).ToListAsync());
+
+            var places = await db.ClassPlaces(classes.Select(c => c.RequestId));
+            foreach (var c in classes)
+            {
+                c.LtRoomName = places.GetValueOrDefault(c.RequestId)?.RoomName;
+                c.GroupName = places.GetValueOrDefault(c.RequestId)?.GroupName;
+            }
+            return classes.OrderByDescending(c => c.ClassDate).ThenBy(c => c.Day).ThenBy(c => c.Time).ToList();
         }
 
         // GET CHILD SCHEDULE
@@ -431,7 +479,7 @@ namespace HouseofTutorAPI.Controllers
 
                 ).ToListAsync();
 
-                return Ok(classes);
+                return Ok(await WithGroupsAndRooms(classes, studentId, null));
             }
             catch (Exception ex)
             {
@@ -1198,6 +1246,8 @@ namespace HouseofTutorAPI.Controllers
         public DateOnly? ClassDate { get; set; }
         public string RequestType { get; set; }
         public int? ParentRequestId { get; set; }
+        public string? LtRoomName { get; set; }
+        public string? GroupName { get; set; }
     }
 
     public class PaymentRequestDto

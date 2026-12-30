@@ -64,9 +64,13 @@ namespace HouseofTutorAPI.Controllers
                 .Select(a => new { a.GroupClass.ClassDate, a.GroupClass.StartTime, a.AttendanceStatus })
                 .ToListAsync();
 
-            return Ok((await db.ScheduledClasses(group)).Select(s => new
+            var classes = await db.ScheduledClasses(group);
+            var places = await db.ClassPlaces(classes.Select(s => s.RequestId));
+            return Ok(classes.Select(s => new
             {
                 s.RequestId,
+                s.Status,
+                roomName = places.GetValueOrDefault(s.RequestId)?.RoomName,
                 s.ClassDate,
                 s.StartTime,
                 s.EndTime,
@@ -155,6 +159,7 @@ namespace HouseofTutorAPI.Controllers
             // Classes the tutor can pick from: scheduled up to today, with the ones already marked flagged.
             var today = PakistanTime.Today();
             var schedule = await db.ScheduledClasses(group);
+            var places = await db.ClassPlaces(schedule.Select(s => s.RequestId));
             var taken = await db.GroupClasses
                 .Where(c => c.StudyGroupId == groupId && c.Status == "Completed")
                 .Select(c => new { c.ClassDate, c.StartTime }).ToListAsync();
@@ -172,6 +177,14 @@ namespace HouseofTutorAPI.Controllers
                     s.EndTime,
                     marked = taken.Any(t => t.ClassDate == s.ClassDate && t.StartTime == s.StartTime)
                 }),
+                // Classes still to be held, which can be rescheduled or prescheduled.
+                upcomingClasses = schedule.Where(s => s.ClassDate >= today && s.Status == "Accepted"
+                        && !taken.Any(t => t.ClassDate == s.ClassDate && t.StartTime == s.StartTime))
+                    .Select(s => new
+                    {
+                        s.RequestId, s.ClassDate, s.StartTime, s.EndTime,
+                        roomName = places.GetValueOrDefault(s.RequestId)?.RoomName
+                    }),
                 nextClassDate = schedule.FirstOrDefault(s => s.ClassDate > today)?.ClassDate,
                 students = memberIds
                     .Select(id => new { studentId = id, studentName = names.GetValueOrDefault(id, "Student") })

@@ -2710,14 +2710,16 @@ namespace HouseofTutorAPI.Controllers
                 // STEP 5.2: LOAD ACTIVE LT BOOKINGS
                 // =====================================================
 
+                var ltToday = PakistanTime.Today();
                 var ltBookings = await db.LtRoomBookings
-                    .Where(x => x.Status == "Booked")
+                    .Where(x => x.Status == "Booked" && (x.ClassDate == null || x.ClassDate >= ltToday))
                     .Select(x => new
                     {
                         x.LtBookingId,
                         x.LtRoomId,
                         x.TutorId,
                         x.CourseId,
+                        x.StudentId,
                         x.StudyGroupId,
                         x.Day,
                         x.StartTime,
@@ -2973,7 +2975,7 @@ namespace HouseofTutorAPI.Controllers
                                             return null;
                                         }
 
-                                        int bookedCount = ltBookings.Count(b =>
+                                        var roomBookings = ltBookings.Where(b =>
                                             b.LtRoomId == room.LtRoomId &&
                                             NormalizeDay(b.Day) ==
                                                 NormalizeDay(ts.SlotDay) &&
@@ -2981,7 +2983,15 @@ namespace HouseofTutorAPI.Controllers
                                                 tutorStartTime,
                                                 tutorEndTime,
                                                 b.StartTime,
-                                                b.EndTime));
+                                                b.EndTime)).ToList();
+
+                                        int bookedCount = roomBookings.Count;
+
+                                        // Same rule as LtRoomBoard.CanShare: a moved class has the room to itself.
+                                        if (roomBookings.Any(b => b.ClassDate != null && b.StudentId != null))
+                                        {
+                                            return null;
+                                        }
 
                                         int capacity =
                                             room.Capacity > 0
@@ -3631,10 +3641,9 @@ namespace HouseofTutorAPI.Controllers
                         // NORMALIZE TIME
                         // =====================================
 
-                        // Keep original display format but remove
-                        // unnecessary leading/trailing spaces.
+                        // Store the one slot format, like 11:00-12:00 pm.
 
-                        string slotTime = rawSlot.Time.Trim();
+                        string slotTime = SlotFormat.Time(rawSlot.Time.Trim())!;
 
                         // The time must be a parseable range
                         // because it is stored as start/end in
@@ -4674,11 +4683,19 @@ namespace HouseofTutorAPI.Controllers
 
                 ).ToListAsync();
 
+                var places = await db.ClassPlaces(classes.Select(x => x.request_id));
+
                 return Ok(new
                 {
                     success = true,
                     message = "Student classes fetched successfully",
-                    data = classes
+                    data = classes.Select(x => new
+                    {
+                        x.request_id, x.tutor_id, x.tutor_name, x.course_id, x.request_group_id, x.course_name,
+                        x.class_date, x.day, x.time, x.request_type, x.status, x.request_date,
+                        lt_room_name = places.GetValueOrDefault(x.request_id)?.RoomName,
+                        group_name = places.GetValueOrDefault(x.request_id)?.GroupName
+                    })
                 });
             }
             catch (Exception ex)
@@ -4806,11 +4823,19 @@ namespace HouseofTutorAPI.Controllers
                     }
                 ).ToListAsync();
 
+                var places = await db.ClassPlaces(classes.Select(x => x.request_id));
+
                 return Ok(new
                 {
                     success = true,
                     message = "Today's classes fetched successfully",
-                    data = classes
+                    data = classes.Select(x => new
+                    {
+                        x.request_id, x.tutor_id, x.tutor_name, x.course_id, x.course_name,
+                        x.class_date, x.day, x.time, x.request_type, x.status, x.request_date,
+                        lt_room_name = places.GetValueOrDefault(x.request_id)?.RoomName,
+                        group_name = places.GetValueOrDefault(x.request_id)?.GroupName
+                    })
                 });
             }
             catch (Exception ex)
@@ -4847,7 +4872,7 @@ namespace HouseofTutorAPI.Controllers
                         message = "Original class not found."
                     });
                 }
-                if (!await db.IsOwnStudentClass(User, request))
+                if (await db.StudentInClass(User, request) == null)
                     return StatusCode(403, new { message = "This class does not belong to you." });
 
                 if (!request.ClassDate.HasValue)
@@ -4935,6 +4960,8 @@ namespace HouseofTutorAPI.Controllers
                 // STEP 7: FIND COMMON WEEKDAY AND TIME SLOTS
                 // ==========================================
 
+                // A group class needs all of its members, and an LT room when the tutor is Non-Visiting.
+                var plan = await db.PlanMove(request);
                 var matchingSlots = new List<(string Day, string Time)>();
 
                 foreach (var tutorSlot in tutorSchedules)
@@ -4962,6 +4989,9 @@ namespace HouseofTutorAPI.Controllers
                     );
 
                     if (alreadyAdded)
+                        continue;
+
+                    if (!await db.InEveryonesSchedule(plan, originalDate, tutorSlot.Time))
                         continue;
 
                     matchingSlots.Add((
@@ -5065,10 +5095,10 @@ namespace HouseofTutorAPI.Controllers
                             continue;
 
                         // ----------------------------------
-                        // CHECK CLASHES (any overlapping class of either side)
+                        // CHECK CLASHES (any overlapping class of anyone in it) AND THE LT ROOM
                         // ----------------------------------
 
-                        if (await db.RescheduleClash(request, currentDate, slot.Time) != null)
+                        if (!await db.CanMoveTo(plan, currentDate, slot.Time))
                             continue;
 
                         // ----------------------------------
@@ -5167,11 +5197,11 @@ namespace HouseofTutorAPI.Controllers
         {
             var original = await db.Requests.FirstOrDefaultAsync(x => x.RequestId == dto.ParentRequestId);
             if (original == null) return NotFound(new { message = "Original class not found." });
-            if (!await db.IsOwnStudentClass(User, original))
+            if (await db.StudentInClass(User, original) is not int studentId)
                 return StatusCode(403, new { message = "This class does not belong to you." });
             var result = await db.ProposeClassMove(_notificationService, original, DateOnly.FromDateTime(dto.NewClassDate),
-                dto.Time, dto.Day, "Reschedule", dto.IsManual, "Student");
-            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message });
+                dto.Time, dto.Day, "Reschedule", dto.IsManual, "Student", studentId);
+            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message, suggestions = result.Suggestions });
             var move = result.Move!;
             return Ok(new
             {
@@ -5184,7 +5214,8 @@ namespace HouseofTutorAPI.Controllers
                 newClassDate = move.ClassDate,
                 day = move.Day,
                 time = move.Time,
-                status = move.Status
+                status = move.Status,
+                lt_room_name = result.RoomName
             });
         }
 
@@ -5197,11 +5228,11 @@ namespace HouseofTutorAPI.Controllers
         {
             var original = await db.Requests.FirstOrDefaultAsync(x => x.RequestId == dto.ParentRequestId);
             if (original == null) return NotFound(new { message = "Original class not found." });
-            if (!await db.IsOwnStudentClass(User, original))
+            if (await db.StudentInClass(User, original) is not int studentId)
                 return StatusCode(403, new { message = "This class does not belong to you." });
             var result = await db.ProposeClassMove(_notificationService, original, DateOnly.FromDateTime(dto.NewClassDate),
-                dto.Time, dto.Day, "Preschedule", dto.IsManual, "Student");
-            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message });
+                dto.Time, dto.Day, "Preschedule", dto.IsManual, "Student", studentId);
+            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message, suggestions = result.Suggestions });
             var move = result.Move!;
             return Ok(new
             {
@@ -5214,7 +5245,8 @@ namespace HouseofTutorAPI.Controllers
                 newClassDate = move.ClassDate,
                 day = move.Day,
                 time = move.Time,
-                status = move.Status
+                status = move.Status,
+                lt_room_name = result.RoomName
             });
         }
 
@@ -5284,8 +5316,9 @@ namespace HouseofTutorAPI.Controllers
             if (move.RequestType != requestType)
                 return Conflict(new { message = "This request is not waiting for your answer." });
             var result = await db.AnswerClassMove(_notificationService, move, "Student", true);
-            var message = result.Ok && move.Status == "Accepted" ? successMessage : result.Message;
-            return StatusCode(result.Code, new { message });
+            var message = result.Ok && move.Status == "Accepted"
+                ? successMessage + (result.RoomName == null ? "" : $". LT room: {result.RoomName}.") : result.Message;
+            return StatusCode(result.Code, new { message, lt_room_name = result.RoomName, suggestions = result.Suggestions });
         }
 
         [Authorize]
@@ -5838,7 +5871,10 @@ namespace HouseofTutorAPI.Controllers
                 (
                     x.RequestType == "Reschedule" ||
                     x.RequestType == "Preschedule"
-                )
+                ) &&
+                // a group member's answer is only wanted while the request itself is open
+                (x.TutorId != null || db.Requests.Any(l => l.ParentRequestId == x.ParentRequestId && l.TutorId != null
+                    && (l.Status == "RequestedByStudent" || l.Status == "RequestedByTutor" || l.Status == "AwaitingGroup")))
             );
 
             return Ok(new
@@ -8651,7 +8687,7 @@ namespace HouseofTutorAPI.Controllers
 
 
         // GET: /api/Student/non-visiting-group-tutor-courses?tutorId=1
-        // Dropdown 2: Enrolled courses also taught by the selected tutor.
+        // Dropdown 2: Enrolled courses with a class request accepted by the selected tutor.
         [HttpGet("non-visiting-group-tutor-courses")]
         public async Task<IActionResult> GetNonVisitingGroupTutorCourses([FromQuery] int tutorId)
         {
@@ -8687,13 +8723,19 @@ namespace HouseofTutorAPI.Controllers
             // Return only courses that:
             // 1. The tutor teaches.
             // 2. The logged-in student is enrolled in through Student_Course.
+            // 3. The tutor has accepted this student's class request for.
             var courses = await db.TutorCourses
                 .Where(tc =>
                     tc.TutorId == tutorId &&
                     tc.GradeVerificationStatus == "Verified" &&
                     db.StudentCourses.Any(sc =>
                         sc.StudentId == student.StudentId &&
-                        sc.CourseId == tc.CourseId))
+                        sc.CourseId == tc.CourseId) &&
+                    db.Requests.Any(r =>
+                        r.StudentId == student.StudentId &&
+                        r.TutorId == tutorId &&
+                        r.CourseId == tc.CourseId &&
+                        r.Status == "Accepted"))
                 .Join(
                     db.Courses,
                     tc => tc.CourseId,
@@ -8764,7 +8806,7 @@ namespace HouseofTutorAPI.Controllers
                 });
             }
 
-            // Course enrollment, not class requests, determines eligibility.
+            // The creator must be enrolled in the course.
             bool creatorIsEligible = await db.StudentCourses.AnyAsync(sc =>
                 sc.StudentId == student.StudentId &&
                 sc.CourseId == model.CourseId);
@@ -8774,6 +8816,21 @@ namespace HouseofTutorAPI.Controllers
                 return BadRequest(new
                 {
                     message = "You must be enrolled in the selected course."
+                });
+            }
+
+            // The tutor must also have accepted the creator's class request for it.
+            bool requestAccepted = await db.Requests.AnyAsync(r =>
+                r.StudentId == student.StudentId &&
+                r.TutorId == model.TutorId &&
+                r.CourseId == model.CourseId &&
+                r.Status == "Accepted");
+
+            if (!requestAccepted)
+            {
+                return BadRequest(new
+                {
+                    message = "The tutor has not accepted your class request for this course."
                 });
             }
 
@@ -9800,6 +9857,8 @@ namespace HouseofTutorAPI.Controllers
             await db.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            await db.ForgetGroupAnswers(_notificationService, studyGroupId, new[] { student.StudentId });
+
             if (groupFee != null)
                 await db.NotifyGroupFee(_notificationService, student.StudentId, "Study group fee",
                     $"You left the study group {group.GroupName}. Group fee to pay: Rs {groupFee.TotalFee:N0}.",
@@ -9950,130 +10009,11 @@ namespace HouseofTutorAPI.Controllers
 
         private bool TryParseTimeRange(string timeRange, out TimeSpan startTime, out TimeSpan endTime)
         {
-            startTime = TimeSpan.Zero;
-            endTime = TimeSpan.Zero;
-
-            if (string.IsNullOrWhiteSpace(timeRange))
-            {
-                return false;
-            }
-
-            string value =
-                timeRange
-                    .Trim()
-                    .ToLower()
-                    .Replace(" ", "");
-
-
-            // =====================================================
-            // EXAMPLE:
-            // 4:00-5:00pm
-            // =====================================================
-
-            var parts =
-                value.Split(
-                    '-',
-                    StringSplitOptions.RemoveEmptyEntries);
-
-            if (parts.Length != 2)
-            {
-                return false;
-            }
-
-
-            string startPart = parts[0];
-            string endPart = parts[1];
-
-
-            // =====================================================
-            // IF AM/PM ONLY EXISTS ON END TIME
-            //
-            // 4:00-5:00pm
-            //
-            // APPLY SAME AM/PM TO START
-            // =====================================================
-
-            bool endHasAm =
-                endPart.Contains("am");
-
-            bool endHasPm =
-                endPart.Contains("pm");
-
-            bool startHasAm =
-                startPart.Contains("am");
-
-            bool startHasPm =
-                startPart.Contains("pm");
-
-
-            if (!startHasAm &&
-                !startHasPm &&
-                (endHasAm || endHasPm))
-            {
-                startPart +=
-                    endHasAm ? "am" : "pm";
-            }
-
-
-            // =====================================================
-            // ADD SPACE BEFORE AM/PM
-            // =====================================================
-
-            startPart =
-                startPart
-                    .Replace("am", " am")
-                    .Replace("pm", " pm")
-                    .Trim();
-
-            endPart =
-                endPart
-                    .Replace("am", " am")
-                    .Replace("pm", " pm")
-                    .Trim();
-
-
-            // =====================================================
-            // PARSE START
-            // =====================================================
-
-            if (!DateTime.TryParse(
-                    startPart,
-                    out DateTime startDateTime))
-            {
-                return false;
-            }
-
-
-            // =====================================================
-            // PARSE END
-            // =====================================================
-
-            if (!DateTime.TryParse(
-                    endPart,
-                    out DateTime endDateTime))
-            {
-                return false;
-            }
-
-
-            startTime =
-                startDateTime.TimeOfDay;
-
-            endTime =
-                endDateTime.TimeOfDay;
-
-
-            // =====================================================
-            // VALID RANGE
-            // =====================================================
-
-            if (startTime >= endTime)
-            {
-                return false;
-            }
-
-
-            return true;
+            // The shared parser reads "11:00-12:00 pm" as 11 am to 12 pm.
+            bool valid = Scheduling.TryRange(timeRange, out var from, out var to);
+            startTime = from.ToTimeSpan();
+            endTime = to.ToTimeSpan();
+            return valid;
         }
 
         private bool IsTimeOverlapping(TimeSpan requestedStart, TimeSpan requestedEnd, TimeOnly bookedStart, TimeOnly bookedEnd)

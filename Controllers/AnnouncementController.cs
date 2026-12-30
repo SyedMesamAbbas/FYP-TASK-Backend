@@ -1,4 +1,5 @@
 using HouseofTutorAPI.Models;
+using HouseofTutorAPI.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -12,9 +13,17 @@ namespace HouseofTutorAPI.Controllers
     public class AnnouncementController : ControllerBase
     {
         private static readonly string[] Audiences = { "All", "Student", "Tutor", "Parent" };
+        private static readonly SemaphoreSlim CreateLock = new(1, 1);
+        // The same announcement sent again within this time is a retry, not a new one.
+        private static readonly TimeSpan RetryWindow = TimeSpan.FromMinutes(5);
         private readonly HouseofTutorContext db;
+        private readonly NotificationService notifications;
 
-        public AnnouncementController(HouseofTutorContext _db) => db = _db;
+        public AnnouncementController(HouseofTutorContext _db, NotificationService _notifications)
+        {
+            db = _db;
+            notifications = _notifications;
+        }
 
         [HttpGet]
         public async Task<IActionResult> GetAll()
@@ -38,9 +47,32 @@ namespace HouseofTutorAPI.Controllers
             var announcement = new Announcement { CreatedDate = DateTime.Now };
             if (Apply(dto, announcement) is string problem) return BadRequest(new { message = problem });
 
-            db.Announcements.Add(announcement);
-            await db.SaveChangesAsync();
-            return Ok(new { message = "Announcement posted.", announcement.AnnouncementId });
+            // One at a time, so a double tap or a retried request cannot post the same announcement twice.
+            await CreateLock.WaitAsync();
+            try
+            {
+                var since = announcement.CreatedDate - RetryWindow;
+                var recent = await db.Announcements.AsNoTracking()
+                    .Where(a => a.Audience == announcement.Audience && a.CreatedDate >= since)
+                    .ToListAsync();
+                var posted = recent.FirstOrDefault(a =>
+                    a.Title == announcement.Title && a.Message == announcement.Message);
+
+                if (posted == null)
+                {
+                    db.Announcements.Add(announcement);
+                    await db.SaveChangesAsync();
+                    posted = announcement;
+                }
+
+                // Only reached once the announcement is saved. A retry notifies only those who were missed.
+                await notifications.TryNotifyAnnouncementAsync(posted.AnnouncementId);
+                return Ok(new { message = "Announcement posted.", posted.AnnouncementId });
+            }
+            finally
+            {
+                CreateLock.Release();
+            }
         }
 
         [HttpPut("{id:int}")]

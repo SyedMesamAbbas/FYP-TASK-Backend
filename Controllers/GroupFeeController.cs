@@ -174,6 +174,8 @@ namespace HouseofTutorAPI.Controllers
                 return Conflict(new { message = "Another change happened at the same time. Please try again." });
             }
 
+            await db.ForgetGroupAnswers(_notifications, groupId, await db.StudyGroupMembers
+                .Where(m => m.StudyGroupId == groupId).Select(m => m.StudentId).ToListAsync());
             await NotifyMembers(group, fees);
 
             return Ok(new

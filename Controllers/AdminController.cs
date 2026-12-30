@@ -2321,6 +2321,15 @@ namespace HouseofTutorAPI.Controllers
                         });
                     }
 
+                    // An unreadable time would leave the room open all day.
+                    if (!ClassRules.TryClassTime(schedule.Time, out _, out _))
+                    {
+                        return BadRequest(new
+                        {
+                            message = $"Invalid time for {schedule.Day}: {schedule.Time}. Use a range like 12:00-1:00 pm."
+                        });
+                    }
+
                     if (schedule.StartDate.HasValue &&
                         schedule.EndDate.HasValue &&
                         schedule.StartDate.Value >
@@ -2366,7 +2375,7 @@ namespace HouseofTutorAPI.Controllers
 
                         Day = schedule.Day.Trim(),
 
-                        Time = schedule.Time.Trim(),
+                        Time = SlotFormat.Time(schedule.Time.Trim())!,
 
                         StartDate = schedule.StartDate.HasValue
                             ? schedule.StartDate.Value
@@ -2702,6 +2711,15 @@ namespace HouseofTutorAPI.Controllers
                         });
                     }
 
+                    // An unreadable time would leave the room open all day.
+                    if (!ClassRules.TryClassTime(schedule.Time, out _, out _))
+                    {
+                        return BadRequest(new
+                        {
+                            message = $"Invalid time for {schedule.Day}: {schedule.Time}. Use a range like 12:00-1:00 pm."
+                        });
+                    }
+
                     if (schedule.StartDate.HasValue &&
                         schedule.EndDate.HasValue &&
                         schedule.StartDate.Value > schedule.EndDate.Value)
@@ -2732,7 +2750,7 @@ namespace HouseofTutorAPI.Controllers
                             .First(s => s.LtScheduleId == schedule.LtScheduleId);
 
                         existingSchedule.Day = schedule.Day.Trim();
-                        existingSchedule.Time = schedule.Time.Trim();
+                        existingSchedule.Time = SlotFormat.Time(schedule.Time.Trim())!;
 
                         existingSchedule.StartDate = schedule.StartDate;
                         existingSchedule.EndDate = schedule.EndDate;
@@ -2750,7 +2768,7 @@ namespace HouseofTutorAPI.Controllers
                         LtRoomId = room.LtRoomId,
 
                         Day = s.Day.Trim(),
-                        Time = s.Time.Trim(),
+                        Time = SlotFormat.Time(s.Time.Trim())!,
 
                         StartDate = s.StartDate,
                         EndDate = s.EndDate,

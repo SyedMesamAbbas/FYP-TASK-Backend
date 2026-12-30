@@ -18,6 +18,76 @@ public sealed class LtRoomOption
     public int RemainingCapacity => Capacity - BookedCount;
 }
 
+/// <summary>Where a class is held, and the study group it belongs to.</summary>
+public sealed record ClassPlace(string RoomName, int? StudyGroupId, string? GroupName);
+
+/// <summary>The one set of LT room rules. Load it with <see cref="Scheduling.LoadRoomBoard"/>.</summary>
+public sealed class LtRoomBoard
+{
+    private readonly List<LtRoomSchedule> _windows;
+    private readonly List<LtRoomBooking> _bookings;
+    private readonly List<(int TutorId, DateOnly Date, TimeOnly Start, TimeOnly End, bool Moved)> _classes = new();
+
+    public List<LtRoom> Rooms { get; }
+
+    public LtRoomBoard(List<LtRoom> rooms, List<LtRoomSchedule> windows, List<LtRoomBooking> bookings, List<Request> classes)
+    {
+        (Rooms, _windows, _bookings) = (rooms, windows, bookings);
+        foreach (var c in classes)
+            if (ClassRules.TryClassTime(c.Time, out var start, out var end))
+                _classes.Add((c.TutorId!.Value, c.ClassDate!.Value, start, end, c.Status == "Rescheduled"));
+    }
+
+    /// <summary>The room's opening times on a weekday, for a date or for every week.</summary>
+    public IEnumerable<LtRoomSchedule> Windows(LtRoom room, string? day, DateOnly? date, string status = "Available") =>
+        _windows.Where(s => s.LtRoomId == room.LtRoomId && s.Status == status && Scheduling.SameDayName(s.Day, day)
+            && (s.StartDate == null || date == null || s.StartDate <= date)
+            && (s.EndDate == null || date == null || s.EndDate >= date));
+
+    public bool IsOpen(LtRoom room, string? day, DateOnly? date, TimeOnly start, TimeOnly end) =>
+        Windows(room, day, date).Any(s => Scheduling.WindowCovers(s.Time, start, end));
+
+    /// <summary>
+    /// A weekly booking does not hold the room on a date whose class was moved away.
+    /// The tutor teaches one class at a time, so tutor, date and time identify the class.
+    /// </summary>
+    private bool MovedAway(LtRoomBooking b, DateOnly date)
+    {
+        var there = _classes.Where(c => c.TutorId == b.TutorId && c.Date == date
+            && c.Start < b.EndTime && b.StartTime < c.End).ToList();
+        return there.Count > 0 && there.All(c => c.Moved);
+    }
+
+    private List<LtRoomBooking> Occupying(LtRoom room, string? day, DateOnly? date, TimeOnly start, TimeOnly end) =>
+        _bookings.Where(b => b.LtRoomId == room.LtRoomId && b.StartTime < end && start < b.EndTime
+            && (b.ClassDate is DateOnly booked
+                ? date == null ? Scheduling.SameDayName(day, booked.DayOfWeek.ToString()) : booked == date
+                : Scheduling.SameDayName(b.Day, day) && (date == null || !MovedAway(b, date.Value)))).ToList();
+
+    /// <summary>The usual rule: fewer bookings than the capacity, and no moved class in the room.</summary>
+    public bool CanShare(LtRoom room, string? day, DateOnly? date, TimeOnly start, TimeOnly end, out int booked)
+    {
+        var there = Occupying(room, day, date, start, end);
+        booked = there.Count;
+        return booked < Math.Max(room.Capacity, 1) && !there.Any(IsMovedClass);
+    }
+
+    /// <summary>A one-date booking of a student's class. Make-up bookings carry only a study group.</summary>
+    private static bool IsMovedClass(LtRoomBooking b) => b.ClassDate != null && b.StudentId != null;
+
+    /// <summary>
+    /// First room a moved class can have to itself: open, a seat for everyone and no other class.
+    /// The tutor's own bookings do not count, because the tutor was already found free.
+    /// </summary>
+    public LtRoom? RoomFor(int tutorId, int seats, DateOnly date, TimeOnly start, TimeOnly end)
+    {
+        var day = date.DayOfWeek.ToString();
+        return Rooms.FirstOrDefault(room => room.Capacity >= seats && IsOpen(room, day, date, start, end)
+            && !Windows(room, day, date, "Unavailable").Any(s => Scheduling.Overlaps(s.Time, start, end))
+            && Occupying(room, day, date, start, end).All(b => b.TutorId == tutorId));
+    }
+}
+
 /// <summary>Time-clash and LT room checks shared by attendance and make-up classes.</summary>
 public static class Scheduling
 {
@@ -46,7 +116,7 @@ public static class Scheduling
 
     /// <summary>
     /// LT_Room.capacity is the number of bookings a room can hold at once, matching how
-    /// tutor search already counts LT_Room_Booking.
+    /// tutor search already counts LT_Room_Booking. A room held by a moved class is not shared.
     /// </summary>
     public static async Task<string?> RoomProblem(this HouseofTutorContext db, LtRoom room, DateOnly date,
         TimeOnly start, TimeOnly end)
@@ -61,17 +131,13 @@ public static class Scheduling
                 && Overlaps(s.Time, start, end)))
             return $"{room.RoomName} is marked unavailable at this time.";
 
-        var bookings = await db.LtRoomBookings
-            .Where(b => b.LtRoomId == room.LtRoomId && b.Status == "Booked"
-                            && (b.ClassDate == null || b.ClassDate == date)
-                            && b.StartTime < end && start < b.EndTime)
-            .ToListAsync();
-        int used = bookings.Count(b => b.ClassDate == date || SameDay(b.Day, date));
-        return used >= Math.Max(room.Capacity, 1) ? $"{room.RoomName} is fully booked at this time." : null;
+        var board = await db.LoadRoomBoard(date);
+        return board.CanShare(room, date.DayOfWeek.ToString(), date, start, end, out _)
+            ? null : $"{room.RoomName} is fully booked at this time.";
     }
 
     // Room schedule and request times are free text such as "9:00-10:00 am" or "11:00-12:00 pm".
-    private static bool Overlaps(string range, TimeOnly start, TimeOnly end) =>
+    internal static bool Overlaps(string range, TimeOnly start, TimeOnly end) =>
         !TryRange(range, out var from, out var to) || (from < end && start < to);
 
     /// <summary>Parses "10:00-11:00 am" (and the other stored formats) into a time range.</summary>
@@ -128,49 +194,18 @@ public static class Scheduling
         string? day, TimeOnly start, TimeOnly end, DateOnly? date = null)
     {
         if (string.IsNullOrWhiteSpace(day) || end <= start) return null;
+        var board = await db.LoadRoomBoard(date ?? PakistanTime.Today());
 
-        var rooms = await db.LtRooms.AsNoTracking()
-            .Where(r => r.Status == "Active")
-            .OrderBy(r => r.LtRoomId)
-            .ToListAsync();
-
-        if (rooms.Count == 0) return null;
-
-        var roomIds = rooms.Select(r => r.LtRoomId).ToList();
-
-        var windows = await db.LtRoomSchedules.AsNoTracking()
-            .Where(s => roomIds.Contains(s.LtRoomId) && s.Status == "Available")
-            .ToListAsync();
-
-        // Recurring bookings (class_date IS NULL) occupy every matching weekday,
-        // date specific bookings only their own date.
-        var bookings = await db.LtRoomBookings.AsNoTracking()
-            .Where(b => roomIds.Contains(b.LtRoomId) && b.Status == "Booked")
-            .Select(b => new { b.LtRoomId, b.Day, b.StartTime, b.EndTime, b.ClassDate })
-            .ToListAsync();
-
-        foreach (var room in rooms)
+        foreach (var room in board.Rooms)
         {
-            bool roomOpen = windows
-                .Where(s => s.LtRoomId == room.LtRoomId && SameDayName(s.Day, day))
-                .Where(s => s.StartDate == null || date == null || s.StartDate <= date)
-                .Where(s => s.EndDate == null || date == null || s.EndDate >= date)
-                .Any(s => WindowCovers(s.Time, start, end));
-
-            if (!roomOpen) continue;
-
-            int booked = bookings.Count(b =>
-                b.LtRoomId == room.LtRoomId &&
-                Occupies(b.Day, b.ClassDate, b.StartTime, b.EndTime, day, date, start, end));
-
-            int capacity = Math.Max(room.Capacity, 1);
-            if (booked >= capacity) continue;
+            if (!board.IsOpen(room, day, date, start, end)) continue;
+            if (!board.CanShare(room, day, date, start, end, out var booked)) continue;
 
             return new LtRoomOption
             {
                 LtRoomId = room.LtRoomId,
                 RoomName = room.RoomName,
-                Capacity = capacity,
+                Capacity = Math.Max(room.Capacity, 1),
                 BookedCount = booked
             };
         }
@@ -178,23 +213,26 @@ public static class Scheduling
         return null;
     }
 
-    /// <summary>A room window must fully cover the class slot.</summary>
-    private static bool WindowCovers(string range, TimeOnly start, TimeOnly end) =>
-        !TryRange(range, out var from, out var to) || (from <= start && to >= end);
-
-    private static bool Occupies(string bookedDay, DateOnly? bookedDate,
-        TimeOnly bookedStart, TimeOnly bookedEnd,
-        string wantedDay, DateOnly? wantedDate, TimeOnly wantedStart, TimeOnly wantedEnd)
+    /// <summary>Rooms, opening times and bookings, read once so many dates can be checked.</summary>
+    public static async Task<LtRoomBoard> LoadRoomBoard(this HouseofTutorContext db, DateOnly from)
     {
-        if (!(bookedStart < wantedEnd && wantedStart < bookedEnd)) return false;
-
-        if (bookedDate.HasValue)
-            return wantedDate.HasValue
-                ? bookedDate.Value == wantedDate.Value
-                : SameDay(bookedDay, bookedDate.Value);
-
-        return SameDayName(bookedDay, wantedDay);
+        var rooms = await db.LtRooms.AsNoTracking().Where(r => r.Status == "Active")
+            .OrderBy(r => r.LtRoomId).ToListAsync();
+        var windows = await db.LtRoomSchedules.AsNoTracking().ToListAsync();
+        // A date that has passed no longer holds a room.
+        var bookings = await db.LtRoomBookings.AsNoTracking()
+            .Where(b => b.Status == "Booked" && (b.ClassDate == null || b.ClassDate >= from)).ToListAsync();
+        var weeklyTutors = bookings.Where(b => b.ClassDate == null).Select(b => b.TutorId).Distinct().ToList();
+        var classes = await db.Requests.AsNoTracking()
+            .Where(r => r.TutorId != null && weeklyTutors.Contains(r.TutorId.Value) && r.ClassDate >= from
+                        && (r.Status == "Rescheduled" || r.Status == "Accepted" || r.Status == "Complete"))
+            .ToListAsync();
+        return new LtRoomBoard(rooms, windows, bookings, classes);
     }
+
+    /// <summary>A room window must fully cover the class slot.</summary>
+    internal static bool WindowCovers(string range, TimeOnly start, TimeOnly end) =>
+        !TryRange(range, out var from, out var to) || (from <= start && to >= end);
 
     /// <summary>
     /// True when this tutor/course/student already holds a recurring booking for
@@ -234,6 +272,52 @@ public static class Scheduling
             Status = "Booked",
             CreatedDate = PakistanTime.Now()
         };
+
+    /// <summary>The room booked for one date only, when the class was moved there. The caller saves.</summary>
+    public static async Task FreeDatedLtRoom(this HouseofTutorContext db, Request cls)
+    {
+        if (cls.StudentId == null || cls.ClassDate == null || !ClassRules.TryClassTime(cls.Time, out var start, out _)) return;
+        var rows = await db.LtRoomBookings.Where(b => b.TutorId == cls.TutorId && b.CourseId == cls.CourseId
+            && b.StudentId == cls.StudentId && b.ClassDate == cls.ClassDate && b.StartTime == start
+            && b.Status == "Booked").ToListAsync();
+        foreach (var row in rows) row.Status = "Cancelled";
+    }
+
+    /// <summary>
+    /// The LT room and study group of each class, for class lists. A room booked for the date comes
+    /// before the weekly one. Nothing is returned for a Visiting tutor's one-to-one class.
+    /// </summary>
+    public static async Task<Dictionary<int, ClassPlace>> ClassPlaces(this HouseofTutorContext db, IEnumerable<int> requestIds)
+    {
+        var ids = requestIds.Distinct().ToList();
+        var classes = await db.Requests.AsNoTracking()
+            .Where(r => ids.Contains(r.RequestId) && r.TutorId != null
+                        && (r.Status == "Accepted" || r.Status == "Complete")
+                        && r.Tutor!.TeachingMode == "Non-Visiting").ToListAsync();
+        var tutorIds = classes.Select(r => r.TutorId!.Value).Distinct().ToList();
+        var groups = await db.StudyGroups.AsNoTracking()
+            .Where(g => g.TutorId != null && tutorIds.Contains(g.TutorId.Value) && g.Status != "Cancelled").ToListAsync();
+        var bookings = await db.LtRoomBookings.AsNoTracking().Include(b => b.LtRoom)
+            .Where(b => tutorIds.Contains(b.TutorId) && b.Status != "Cancelled").ToListAsync();
+
+        var result = new Dictionary<int, ClassPlace>();
+        foreach (var r in classes)
+        {
+            var mine = groups.Where(g => g.TutorId == r.TutorId && g.CourseId == r.CourseId
+                && (g.StudyGroupId == r.StudyGroupId || (r.StudyGroupId == null && g.CreatedByStudentId == r.StudentId))).ToList();
+            string? room = null;
+            if (r.ClassDate is DateOnly date && ClassRules.TryClassTime(r.Time, out var start, out var end))
+                room = bookings.Where(b => b.TutorId == r.TutorId && b.CourseId == r.CourseId
+                        && (b.StudentId == r.StudentId || (b.StudentId == null && mine.Any(g => g.StudyGroupId == b.StudyGroupId)))
+                        && (b.ClassDate == date || (b.ClassDate == null && SameDay(b.Day, date)))
+                        && b.StartTime <= start && b.EndTime >= end)
+                    .OrderBy(b => b.ClassDate == null).ThenBy(b => b.Status == "Booked" ? 0 : 1)
+                    .Select(b => b.LtRoom.RoomName).FirstOrDefault();
+            var group = mine.FirstOrDefault(g => !g.Ended());
+            result[r.RequestId] = new ClassPlace(room ?? "Not assigned yet", group?.StudyGroupId, group?.GroupName);
+        }
+        return result;
+    }
 
     /// <summary>
     /// Frees the room again: used when a course is completed or a student leaves

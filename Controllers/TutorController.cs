@@ -3456,11 +3456,19 @@ public partial class TutorController : ControllerBase
                     }
                 ).ToListAsync();
 
+                var places = await db.ClassPlaces(classes.Select(x => x.request_id));
+
                 return Ok(new
                 {
                     success = true,
                     message = "Today's classes fetched successfully",
-                    data = classes
+                    data = classes.Select(x => new
+                    {
+                        x.request_id, x.student_id, x.student_name, x.course_id, x.course_name,
+                        x.class_date, x.day, x.time, x.request_type, x.status, x.request_date,
+                        lt_room_name = places.GetValueOrDefault(x.request_id)?.RoomName,
+                        group_name = places.GetValueOrDefault(x.request_id)?.GroupName
+                    })
                 });
             }
             catch (Exception ex)
@@ -3552,11 +3560,19 @@ public partial class TutorController : ControllerBase
                     }
                 ).ToListAsync();
 
+                var places = await db.ClassPlaces(classes.Select(x => x.request_id));
+
                 return Ok(new
                 {
                     success = true,
                     message = "All classes fetched successfully",
-                    data = classes
+                    data = classes.Select(x => new
+                    {
+                        x.request_id, x.student_id, x.student_name, x.course_id, x.request_group_id, x.course_name,
+                        x.class_date, x.day, x.time, x.request_type, x.status, x.request_date,
+                        lt_room_name = places.GetValueOrDefault(x.request_id)?.RoomName,
+                        group_name = places.GetValueOrDefault(x.request_id)?.GroupName
+                    })
                 });
             }
             catch (Exception ex)
@@ -3699,6 +3715,8 @@ public partial class TutorController : ControllerBase
 
 
             // COMMON WEEKDAY + TIME SLOTS
+            // A group class needs all of its members, and an LT room when the tutor is Non-Visiting.
+            var plan = await db.PlanMove(request);
             var matchingSlots = new List<(string Day, string Time)>();
 
             foreach (var tutorSlot in tutorSchedules)
@@ -3715,6 +3733,9 @@ public partial class TutorController : ControllerBase
                 if (matchingSlots.Any(s =>
                         NormalizeTime(s.Time) ==
                         NormalizeTime(tutorSlot.Time)))
+                    continue;
+
+                if (!await db.InEveryonesSchedule(plan, originalDate, tutorSlot.Time))
                     continue;
 
                 matchingSlots.Add((
@@ -3790,8 +3811,8 @@ public partial class TutorController : ControllerBase
                                 NormalizeTime(slot.Time)))
                         continue;
 
-                    // CHECK CLASHES (any overlapping class of either side)
-                    if (await db.RescheduleClash(request, currentDate, slot.Time) != null)
+                    // CHECK CLASHES (any overlapping class of anyone in it) AND THE LT ROOM
+                    if (!await db.CanMoveTo(plan, currentDate, slot.Time))
                         continue;
 
                     // PREVENT DUPLICATES
@@ -3845,7 +3866,7 @@ public partial class TutorController : ControllerBase
 
             var result = await db.ProposeClassMove(_notificationService, request, DateOnly.FromDateTime(slot.ClassDate),
                 slot.Time, null, "Reschedule", false, "Tutor");
-            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message });
+            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message, suggestions = result.Suggestions });
             return Ok(new
             {
                 success = true,
@@ -3873,8 +3894,8 @@ public partial class TutorController : ControllerBase
                 ? "Preschedule" : "Reschedule";
             var result = await db.ProposeClassMove(_notificationService, request, DateOnly.FromDateTime(dto.ClassDate.Value),
                 dto.Time, null, type, true, "Tutor");
-            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message });
-            return Ok(new { success = true, message = result.Message, requestId = result.Move!.RequestId });
+            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message, suggestions = result.Suggestions });
+            return Ok(new { success = true, message = result.Message, requestId = result.Move!.RequestId, lt_room_name = result.RoomName });
         }
 
         // ============================================================
@@ -3890,7 +3911,7 @@ public partial class TutorController : ControllerBase
                 return StatusCode(403, new { message = "This class does not belong to you." });
             var result = await db.ProposeClassMove(_notificationService, original, DateOnly.FromDateTime(dto.NewClassDate),
                 dto.Time, dto.Day, "Reschedule", dto.IsManual, "Tutor");
-            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message });
+            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message, suggestions = result.Suggestions });
             var move = result.Move!;
             return Ok(new
             {
@@ -3903,7 +3924,8 @@ public partial class TutorController : ControllerBase
                 newClassDate = move.ClassDate,
                 day = move.Day,
                 time = move.Time,
-                status = move.Status
+                status = move.Status,
+                lt_room_name = result.RoomName
             });
         }
 
@@ -3920,7 +3942,7 @@ public partial class TutorController : ControllerBase
                 return StatusCode(403, new { message = "This class does not belong to you." });
             var result = await db.ProposeClassMove(_notificationService, original, DateOnly.FromDateTime(dto.NewClassDate),
                 dto.Time, dto.Day, "Preschedule", dto.IsManual, "Tutor");
-            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message });
+            if (!result.Ok) return StatusCode(result.Code, new { success = false, message = result.Message, suggestions = result.Suggestions });
             var move = result.Move!;
             return Ok(new
             {
@@ -3933,7 +3955,8 @@ public partial class TutorController : ControllerBase
                 newClassDate = move.ClassDate,
                 day = move.Day,
                 time = move.Time,
-                status = move.Status
+                status = move.Status,
+                lt_room_name = result.RoomName
             });
         }
 
@@ -5259,7 +5282,7 @@ public partial class TutorController : ControllerBase
             var request = await db.Requests.FirstOrDefaultAsync(x => x.RequestId == requestId && x.TutorId == tutor.TutorId);
             if (request == null) return NotFound(new { message = "Request not found" });
             var result = await db.AnswerClassMove(_notificationService, request, "Tutor", true);
-            return StatusCode(result.Code, new { success = result.Ok, message = result.Message });
+            return StatusCode(result.Code, new { success = result.Ok, message = result.Message, lt_room_name = result.RoomName, suggestions = result.Suggestions });
         }
 
         //Reject Re & Pre Schedule Request
@@ -5273,7 +5296,7 @@ public partial class TutorController : ControllerBase
             var request = await db.Requests.FirstOrDefaultAsync(x => x.RequestId == requestId && x.TutorId == tutor.TutorId);
             if (request == null) return NotFound(new { message = "Request not found" });
             var result = await db.AnswerClassMove(_notificationService, request, "Tutor", false);
-            return StatusCode(result.Code, new { success = result.Ok, message = result.Message });
+            return StatusCode(result.Code, new { success = result.Ok, message = result.Message, lt_room_name = result.RoomName, suggestions = result.Suggestions });
         }
 
         //to get how many notification
@@ -6334,130 +6357,11 @@ public partial class TutorController : ControllerBase
 
         private bool TryParsePlanTimeRange(string? timeRange, out TimeSpan startTime, out TimeSpan endTime)
         {
-            startTime = TimeSpan.Zero;
-            endTime = TimeSpan.Zero;
-
-            if (string.IsNullOrWhiteSpace(timeRange))
-            {
-                return false;
-            }
-
-            string value =
-                timeRange
-                    .Trim()
-                    .ToLower()
-                    .Replace(" ", "");
-
-
-            // =====================================================
-            // EXAMPLE:
-            // 4:00-5:00pm
-            // =====================================================
-
-            var parts =
-                value.Split(
-                    '-',
-                    StringSplitOptions.RemoveEmptyEntries);
-
-            if (parts.Length != 2)
-            {
-                return false;
-            }
-
-
-            string startPart = parts[0];
-            string endPart = parts[1];
-
-
-            // =====================================================
-            // IF AM/PM ONLY EXISTS ON END TIME
-            //
-            // 4:00-5:00pm
-            //
-            // APPLY SAME AM/PM TO START
-            // =====================================================
-
-            bool endHasAm =
-                endPart.Contains("am");
-
-            bool endHasPm =
-                endPart.Contains("pm");
-
-            bool startHasAm =
-                startPart.Contains("am");
-
-            bool startHasPm =
-                startPart.Contains("pm");
-
-
-            if (!startHasAm &&
-                !startHasPm &&
-                (endHasAm || endHasPm))
-            {
-                startPart +=
-                    endHasAm ? "am" : "pm";
-            }
-
-
-            // =====================================================
-            // ADD SPACE BEFORE AM/PM
-            // =====================================================
-
-            startPart =
-                startPart
-                    .Replace("am", " am")
-                    .Replace("pm", " pm")
-                    .Trim();
-
-            endPart =
-                endPart
-                    .Replace("am", " am")
-                    .Replace("pm", " pm")
-                    .Trim();
-
-
-            // =====================================================
-            // PARSE START
-            // =====================================================
-
-            if (!DateTime.TryParse(
-                    startPart,
-                    out DateTime startDateTime))
-            {
-                return false;
-            }
-
-
-            // =====================================================
-            // PARSE END
-            // =====================================================
-
-            if (!DateTime.TryParse(
-                    endPart,
-                    out DateTime endDateTime))
-            {
-                return false;
-            }
-
-
-            startTime =
-                startDateTime.TimeOfDay;
-
-            endTime =
-                endDateTime.TimeOfDay;
-
-
-            // =====================================================
-            // VALID RANGE
-            // =====================================================
-
-            if (startTime >= endTime)
-            {
-                return false;
-            }
-
-
-            return true;
+            // The shared parser reads "11:00-12:00 pm" as 11 am to 12 pm.
+            bool valid = Scheduling.TryRange(timeRange, out var from, out var to);
+            startTime = from.ToTimeSpan();
+            endTime = to.ToTimeSpan();
+            return valid;
         }
 
     }
