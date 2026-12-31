@@ -338,6 +338,9 @@ namespace HouseofTutorAPI.Controllers
                     && (g.Status == "Completed" || g.Status == "Cancelled")))
                 return Conflict(new { message = "This class has already been billed and cannot be changed." });
 
+            if (tutorStatus == "Present" && await db.VerifiedAbsence(tutor.TutorId, dto.ClassDate, dto.StartTime))
+                return Conflict(new { message = "Your absence from this class is already confirmed." });
+
             var clash = await db.ClassClash(tutor.TutorId, dto.ClassDate, dto.StartTime, dto.EndTime,
                 ignoreGroupClassId: classId);
             if (clash != null) return Conflict(new { message = clash });
@@ -873,6 +876,8 @@ namespace HouseofTutorAPI.Controllers
                 return BadRequest(new { message = "This class has no valid time slot." });
 
             int courseId = cls.CourseId.Value;
+            if (tutorStatus == "Present" && await db.VerifiedAbsence(tutor.TutorId, cls.ClassDate.Value, start))
+                return Conflict(new { message = "Your absence from this class is already confirmed." });
 
             try
             {
@@ -1024,6 +1029,12 @@ namespace HouseofTutorAPI.Controllers
             public List<TopicRef> Topics { get; set; } = new();
 
             public bool CanVerify => VerificationStatus == "Pending";
+
+            // Arrival and lateness of the session this record belongs to.
+            public DateTime? ArrivedAt { get; set; }
+            public DateTime? EndedAt { get; set; }
+            public int MissingMinutes { get; set; }
+            public bool TimeInQuestion { get; set; }
         }
 
         private sealed record TopicRef(int TopicId, string TopicName);
@@ -1310,8 +1321,32 @@ namespace HouseofTutorAPI.Controllers
             submittedDate = r.SubmittedDate,
             verifiedDate = r.VerifiedDate,
             topics = r.Topics.Select(t => new { t.TopicId, t.TopicName }),
-            canVerify = r.CanVerify
+            canVerify = r.CanVerify,
+            arrivedAt = r.ArrivedAt,
+            endedAt = r.EndedAt,
+            missingMinutes = r.MissingMinutes,
+            timeInQuestion = r.TimeInQuestion
         };
+
+        private async Task AttachTiming(List<AttendanceRecord> records)
+        {
+            var tutorIds = records.Select(r => r.TutorId).Distinct().ToList();
+            var dates = records.Select(r => r.ClassDate).Distinct().ToList();
+            var timings = await db.ClassSessionTimings.AsNoTracking()
+                .Where(t => tutorIds.Contains(t.TutorId) && dates.Contains(t.ClassDate)).ToListAsync();
+            var incidents = await db.TutorIncidents.AsNoTracking()
+                .Where(i => tutorIds.Contains(i.TutorId) && dates.Contains(i.ClassDate)).ToListAsync();
+            foreach (var record in records)
+            {
+                var timing = timings.FirstOrDefault(t => t.TutorId == record.TutorId
+                    && t.ClassDate == record.ClassDate && t.StartTime == record.StartTime);
+                var session = incidents.Where(i => i.TutorId == record.TutorId
+                    && i.ClassDate == record.ClassDate && i.StartTime == record.StartTime).ToList();
+                (record.ArrivedAt, record.EndedAt) = (timing?.ArrivedAt, timing?.EndedAt);
+                record.MissingMinutes = TutorPerformance.Missing(session);
+                record.TimeInQuestion = TutorPerformance.Unresolved(session);
+            }
+        }
 
         // =================================================================
         // Attendance history (tutor / student / parent)
@@ -1329,6 +1364,7 @@ namespace HouseofTutorAPI.Controllers
             if (only is not ("group" or "individual"))
                 records.AddRange(await LoadMakeupRecords(tutorId, studentId, verificationStatus, fromDate, toDate));
 
+            await AttachTiming(records);
             return records
                 .OrderByDescending(r => r.ClassDate).ThenByDescending(r => r.StartTime)
                 .Select(RecordDto).ToList();
@@ -1422,6 +1458,7 @@ namespace HouseofTutorAPI.Controllers
                 if (!await IsMyChild(record.StudentId)) return ForbiddenRecord();
             }
 
+            await AttachTiming(new List<AttendanceRecord> { record });
             return Ok(RecordDto(record));
         }
 
@@ -1477,6 +1514,7 @@ namespace HouseofTutorAPI.Controllers
             int tutorId;
             int courseId;
             DateOnly classDate;
+            TimeOnly startTime;
             string? previous;
             int? studyGroupId = null, requestId = null;
 
@@ -1510,6 +1548,7 @@ namespace HouseofTutorAPI.Controllers
                 tutorId = row.GroupClass.TutorId;
                 courseId = row.GroupClass.CourseId;
                 classDate = row.GroupClass.ClassDate;
+                startTime = row.GroupClass.StartTime;
             }
             else if (isMakeup)
             {
@@ -1536,6 +1575,7 @@ namespace HouseofTutorAPI.Controllers
                 tutorId = row.MakeupClass.TutorId;
                 courseId = row.MakeupClass.CourseId;
                 classDate = row.MakeupClass.ClassDate;
+                startTime = row.MakeupClass.StartTime;
             }
             else
             {
@@ -1560,11 +1600,28 @@ namespace HouseofTutorAPI.Controllers
                 tutorId = row.TutorId;
                 courseId = row.CourseId;
                 classDate = row.ClassDate;
+                startTime = row.StartTime;
             }
+
+            // A late class needs the student's opinion: it decides whether Full Pay is offered.
+            var incidents = await db.SessionIncidents(tutorId, classDate, startTime);
+            var missing = TutorPerformance.Missing(incidents);
+            bool askSatisfied = decision == "Accepted" && (missing > 0 || TutorPerformance.Unresolved(incidents));
+            if (askSatisfied && dto.Satisfied == null)
+                return BadRequest(new { message = "Your tutor was late. Say whether you were satisfied with the class." });
 
             try
             {
                 await db.SaveChangesAsync();
+                if (askSatisfied)
+                {
+                    var rows = requestId != null
+                        ? await db.IndividualClasses(new[] { requestId.Value })
+                        : await db.GroupClassRows(studyGroupId!.Value);
+                    await db.SyncClasses(rows.Where(r => r.TutorId == tutorId && r.ClassDate == classDate
+                                                         && r.Start == startTime).ToList(),
+                        (isIndividual ? "individual" : isMakeup ? "makeup" : "group", attendanceId, dto.Satisfied!.Value));
+                }
                 if (requestId != null) await db.RecalculateEnrolment(requestId.Value);
                 if (studyGroupId != null) await db.RecalculateGroup(studyGroupId.Value);
                 await transaction.CommitAsync();
@@ -1574,6 +1631,7 @@ namespace HouseofTutorAPI.Controllers
                 return Conflict(new { message = ex.Message });
             }
             if (requestId != null) await notifications.TryNotifyEarningAddedAsync(requestId.Value);
+            await NotifySafely(() => db.EvaluateTutor(tutorId));
 
             var courseTitle = await db.Courses.Where(c => c.CourseId == courseId)
                 .Select(c => c.CourseTitle).FirstOrDefaultAsync() ?? "your course";
@@ -1722,6 +1780,8 @@ namespace HouseofTutorAPI.Controllers
         public string? Decision { get; set; }
         // Required when rejecting.
         public string? Reason { get; set; }
+        // Required when accepting a class the tutor was late for.
+        public bool? Satisfied { get; set; }
     }
 
     public class SaveGroupClassDto

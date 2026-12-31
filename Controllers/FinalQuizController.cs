@@ -134,7 +134,7 @@ public sealed class FinalQuizController : ControllerBase
             quiz.Status,
             quiz.Instructions,
             isRetake = quiz.RetakeOfAssessmentId != null,
-            passPercentage = FinalQuiz.PassPercentage,
+            passPercentage = AcademicCalculator.Percentage(quiz.PassingMarks, quiz.TotalMarks),
             students = students.Values,
             topics = topics.Select(t => new { t.TopicId, t.TopicName }),
             questions = questions.Select(q => new

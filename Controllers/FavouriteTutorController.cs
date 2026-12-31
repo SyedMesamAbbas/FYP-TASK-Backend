@@ -1,4 +1,5 @@
-﻿using HouseofTutorAPI.Models;
+﻿using HouseofTutorAPI.Services;
+using HouseofTutorAPI.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -180,6 +181,8 @@ namespace HouseofTutorAPI.Controllers
                 // STEP 5: RESPONSE
                 // ============================================================
 
+                var photos = await db.TutorPhotos();
+
                 var result = favourites
                     .Select(f =>
                     {
@@ -197,9 +200,7 @@ namespace HouseofTutorAPI.Controllers
                             tutor_id = f.TutorId,
                             tutor_name = f.TutorName,
 
-                            // The Users table has no profile-picture column;
-                            // the app renders its initials avatar instead.
-                            profile_picture_url = (string?)null,
+                            profile_picture_url = photos.GetValueOrDefault(f.TutorId),
 
                             qualification = f.Qualification,
                             experience = f.Experience,

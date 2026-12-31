@@ -45,13 +45,14 @@ public static class ExtendedRadiusPolicy
 {
     /// <summary>Fee multiplier applied outside the normal radius but within
     /// the extended radius.</summary>
-    public const decimal ExtendedRadiusFeeMultiplier = 2m;
+    public static decimal ExtendedRadiusFeeMultiplier => Limits.Current.ExtendedFeeMultiplier;
 
     /// <summary>Label shown for extended-radius (urgent) search results.</summary>
-    public const string UrgentMatchLabel = "Urgent Tutor / Double Fee";
+    public static string UrgentMatchLabel => ExtendedRadiusFeeMultiplier == 2m
+        ? "Urgent Tutor / Double Fee" : $"Urgent Tutor / {ExtendedRadiusFeeMultiplier:0.##}x Fee";
 
     /// <summary>Sanity cap for radius values accepted from clients (KM).</summary>
-    public const double MaxAllowedRadiusKm = 500;
+    public static double MaxAllowedRadiusKm => (double)Limits.Current.MaxRadiusKm;
 
     /// <summary>
     /// Haversine straight-line distance in KM. Same formula (R = 6371 KM)

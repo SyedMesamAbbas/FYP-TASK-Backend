@@ -89,6 +89,10 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
         var clash = await db.FindClassClash(tutor.TutorId, new[] { missed.StudentId!.Value },
             new[] { new ClassSession(dto.ClassDate, dto.StartTime, dto.EndTime) });
         if (clash != null) return Conflict(new { message = clash });
+        // The room is booked when the student accepts; there must be one to offer.
+        if (tutor.TeachingMode == "Non-Visiting"
+            && (await db.LoadRoomBoard(dto.ClassDate)).RoomFor(tutor.TutorId, dto.ClassDate, dto.StartTime, dto.EndTime) == null)
+            return Conflict(new { message = NoRoom });
 
         var makeup = new Request
         {
@@ -220,6 +224,18 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
             var clash = await db.FindClassClash(offer.TutorId, new[] { offer.StudentId!.Value },
                 new[] { new ClassSession(offer.ClassDate.Value, start, end) });
             if (clash != null) return Conflict(new { message = clash });
+
+            var mode = await db.Tutors.Where(t => t.TutorId == offer.TutorId).Select(t => t.TeachingMode).FirstOrDefaultAsync();
+            if (mode == "Non-Visiting")
+            {
+                var date = offer.ClassDate.Value;
+                var room = (await db.LoadRoomBoard(date)).RoomFor(offer.TutorId!.Value, date, start, end);
+                if (room == null) return Conflict(new { message = NoRoom });
+                var booking = Scheduling.NewRecurringLtRoomBooking(new LtRoomOption { LtRoomId = room.LtRoomId },
+                    offer.TutorId.Value, offer.CourseId!.Value, offer.StudentId, null, date.DayOfWeek.ToString(), start, end);
+                booking.ClassDate = date;
+                db.LtRoomBookings.Add(booking);
+            }
         }
 
         offer.Status = accept ? "Accepted" : "Rejected";
@@ -237,6 +253,8 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
 
         return Ok(new { message = accept ? "Make-up class booked." : "Make-up class rejected." });
     }
+
+    private const string NoRoom = "No LT room is free at this time. Choose another time.";
 
     private Task<Request?> Offer(int requestId) => db.Requests.FirstOrDefaultAsync(r =>
         r.RequestId == requestId && r.RequestType == "Makeup" && r.Status == "RequestedByTutor");
@@ -335,7 +353,8 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
         var saved = taught.ToLookup(x => x.RequestId, x => x.TopicId);
 
         return missed.ToDictionary(r => r.RequestId, r =>
-            (records.ContainsKey(r.RequestId) ? saved[r.RequestId] : subjectTopics[r.CourseId!.Value])
+            // A verified no-show has no topics saved, so the subject's topics are offered.
+            (saved.Contains(r.RequestId) ? saved[r.RequestId] : subjectTopics[r.CourseId!.Value])
             .Where(id => !done.Contains((r.StudentId!.Value, r.CourseId!.Value, id))).ToList());
     }
 

@@ -559,6 +559,14 @@ public sealed class ComplaintController : ControllerBase
         await transaction.CommitAsync(cancellationToken);
 
         if (becameSerious) await TellAdminsIfTutor(complaint, "marked serious");
+        // A verified serious complaint opens a monitoring case at once; the review is already saved.
+        if (complaint.IsUpheld && complaint.IsSerious)
+            try { await _db.SeriousComplaint(complaint); }
+            catch (Exception ex)
+            {
+                HttpContext.RequestServices.GetRequiredService<ILogger<ComplaintController>>()
+                    .LogError(ex, "The serious complaint could not be added to monitoring.");
+            }
 
         return Ok(new
         {

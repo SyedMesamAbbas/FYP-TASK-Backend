@@ -34,11 +34,14 @@ public static class AttendanceBilling
             .Select(a => new { a.RequestId, a.TutorStatus, a.AttendanceStatus, a.VerificationStatus })
             .ToDictionaryAsync(a => a.RequestId, ct);
 
-        return classes.Where(c => !(records.TryGetValue(c.RequestId, out var a)
+        var free = classes.Where(c => !(records.TryGetValue(c.RequestId, out var a)
                 ? AttendanceRules.Chargeable(a.TutorStatus, a.AttendanceStatus, a.VerificationStatus,
                     c.TeachingMode, c.MakeupForRequestId != null)
                 : !c.AttendanceRequired))
             .Select(c => c.RequestId).ToHashSet();
+        // A late class is not charged until its fee choice is settled.
+        free.UnionWith(await db.HeldClassIds(ids, ct));
+        return free;
     }
 
     /// <summary>Booked classes that count towards the course (not replaced, cancelled or left).</summary>
@@ -63,13 +66,15 @@ public static class AttendanceBilling
         var groupClassIds = await db.ChargedToGroup(completed, ct);
         var free = await db.FreeClassIds(completed.Select(c => c.RequestId).ToList(), ct);
 
+        var factors = await db.ClassFactors(completed.Select(c => c.RequestId).ToList(), ct);
+
         decimal hours = 0;
         foreach (var cls in completed.Where(c => !groupClassIds.Contains(c.RequestId) && !free.Contains(c.RequestId)))
         {
             if (!ClassRules.TryClassTime(cls.Time, out var start, out var end))
                 throw new BillingException(
                     $"The class on {cls.ClassDate:dd MMM yyyy} has an unreadable time. Correct it first.");
-            hours += (decimal)(end - start).TotalHours;
+            hours += (decimal)(end - start).TotalHours * factors.GetValueOrDefault(cls.RequestId, 1m);
         }
 
         var late = await db.LateCancellationFees(classes.Select(c => c.RequestId), ct);
@@ -93,16 +98,17 @@ public static class AttendanceBilling
             .FirstOrDefaultAsync(r => r.RequestId == requestId, ct);
         if (cls?.StudentId is not int studentId || cls.TutorId is not int tutorId || cls.CourseId is not int courseId)
             return;
+        var classes = await db.Requests.AsNoTracking()
+            .Where(r => r.StudentId == studentId && r.TutorId == tutorId && r.CourseId == courseId
+                        && r.RequestGroupId == cls.RequestGroupId)
+            .ToListAsync(ct);
+        await db.SyncClasses(await db.IndividualClasses(classes.Select(r => r.RequestId).ToList()));
         var fee = await db.FindEnrolmentFee(studentId, tutorId, courseId, cls.RequestGroupId, ct);
         // A course that was left is settled, but a class the student had not answered yet is
         // still added when it is accepted. Only the Admin can make a settled fee smaller.
         bool left = cls.RequestGroup?.Status == "Left";
         if (fee?.FinalizedAt != null && !includeFinalized && !left) return;
 
-        var classes = await db.Requests.AsNoTracking()
-            .Where(r => r.StudentId == studentId && r.TutorId == tutorId && r.CourseId == courseId
-                        && r.RequestGroupId == cls.RequestGroupId)
-            .ToListAsync(ct);
         var rate = await db.CourseRate(cls.RequestGroupId, tutorId, studentId, courseId);
         if (rate == null) return;
 
@@ -141,6 +147,7 @@ public static class AttendanceBilling
         var group = await db.StudyGroups.FirstOrDefaultAsync(g => g.StudyGroupId == studyGroupId, ct);
         if (group?.TutorId is not int tutorId) return;
 
+        await db.SyncClasses(await db.GroupClassRows(studyGroupId));
         var shares = await db.GroupShares(group);
         var fees = await db.StudentCourseFees
             .Where(f => f.StudyGroupId == studyGroupId && f.TutorId == tutorId).ToListAsync(ct);
@@ -241,7 +248,10 @@ public static class AttendanceBilling
         int disputed = records.Values.Count(a =>
             AttendanceRules.NormalizeVerification(a.VerificationStatus) == "Rejected" && a.AdminDate == null);
 
+        int undecided = (await db.HeldClassIds(liveClasses.Select(c => c.RequestId).ToList())).Count;
+
         var problems = new List<string>();
+        if (undecided > 0) problems.Add($"{undecided} late class(es) are waiting for the fee choice");
         if (unmarked.Count > 0) problems.Add($"{unmarked.Count} class(es) have no attendance");
         if (waiting > 0) problems.Add($"{waiting} record(s) are waiting for the student");
         if (disputed > 0) problems.Add($"{disputed} rejected record(s) are not settled");

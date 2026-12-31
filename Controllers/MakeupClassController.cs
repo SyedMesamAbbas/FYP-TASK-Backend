@@ -172,14 +172,12 @@ namespace HouseofTutorAPI.Controllers
                     new[] { new ClassSession(dto.ClassDate, dto.StartTime, dto.EndTime) });
                 if (clash != null) return Conflict(new { message = clash });
 
-                LtRoom? room = null;
-                if (dto.LtRoomId != null)
-                {
-                    room = await db.LtRooms.FirstOrDefaultAsync(r => r.LtRoomId == dto.LtRoomId);
-                    if (room == null) return BadRequest(new { message = "LT room not found." });
-                    var problem = await db.RoomProblem(room, dto.ClassDate, dto.StartTime, dto.EndTime);
-                    if (problem != null) return Conflict(new { message = problem });
-                }
+                // Only Non-Visiting tutors reach this, and their classes are held in an LT room.
+                if (dto.LtRoomId == null) return BadRequest(new { message = "Select an LT room." });
+                var room = await db.LtRooms.FirstOrDefaultAsync(r => r.LtRoomId == dto.LtRoomId);
+                if (room == null) return BadRequest(new { message = "LT room not found." });
+                var problem = await db.RoomProblem(room, dto.ClassDate, dto.StartTime, dto.EndTime, tutor.TutorId);
+                if (problem != null) return Conflict(new { message = problem });
 
                 var makeup = new MakeupClass
                 {
@@ -202,29 +200,26 @@ namespace HouseofTutorAPI.Controllers
                 };
                 db.MakeupClasses.Add(makeup);
 
-                if (room != null)
+                db.LtRoomBookings.Add(new LtRoomBooking
                 {
-                    db.LtRoomBookings.Add(new LtRoomBooking
-                    {
-                        LtRoomId = room.LtRoomId,
-                        TutorId = tutor.TutorId,
-                        CourseId = group.CourseId,
-                        StudyGroupId = group.StudyGroupId,
-                        Day = dto.ClassDate.DayOfWeek.ToString(),
-                        StartTime = dto.StartTime,
-                        EndTime = dto.EndTime,
-                        ClassDate = dto.ClassDate,
-                        Status = "Booked",
-                        CreatedDate = PakistanTime.Now()
-                    });
-                }
+                    LtRoomId = room.LtRoomId,
+                    TutorId = tutor.TutorId,
+                    CourseId = group.CourseId,
+                    StudyGroupId = group.StudyGroupId,
+                    Day = dto.ClassDate.DayOfWeek.ToString(),
+                    StartTime = dto.StartTime,
+                    EndTime = dto.EndTime,
+                    ClassDate = dto.ClassDate,
+                    Status = "Booked",
+                    CreatedDate = PakistanTime.Now()
+                });
                 await db.SaveChangesAsync();
 
                 var courseTitle = await db.Courses.Where(c => c.CourseId == group.CourseId)
                     .Select(c => c.CourseTitle).FirstOrDefaultAsync();
                 await db.NotifyStudentsAndParents(studentIds, "MakeupScheduled", $"Make-up class: {courseTitle}",
                     $"{courseTitle} make-up class on {dto.ClassDate:ddd, dd MMM yyyy}, {dto.StartTime:HH\\:mm}-{dto.EndTime:HH\\:mm}" +
-                    (room != null ? $" in {room.RoomName}" : "") +
+                    $" in {room.RoomName}" +
                     $". The price is shared by the students who attend." +
                     $" Topics: {string.Join(", ", topicIds.Select(id => topicNames[id]))}.",
                     makeup.MakeupClassId);
@@ -275,6 +270,9 @@ namespace HouseofTutorAPI.Controllers
             if (entries.Any(e => AttendanceRules.NormalizeStatus(e.Status) == null))
                 return BadRequest(new { message = "Attendance must be Present, Absent, Late or Excused." });
             var tutorStatus = (dto.TutorStatus ?? "Present").Trim().ToLowerInvariant() == "absent" ? "Absent" : "Present";
+
+            if (tutorStatus == "Present" && await db.VerifiedAbsence(tutor.TutorId, makeup.ClassDate, makeup.StartTime))
+                return Conflict(new { message = "Your absence from this class is already confirmed." });
 
             var submittedAt = DateTime.UtcNow;
             var awaitingVerification = new List<MakeupClassStudent>();

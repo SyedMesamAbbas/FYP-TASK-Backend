@@ -1067,7 +1067,8 @@ public partial class TutorController : ControllerBase
                             var ltRoom = await db.FindAvailableLtRoom(
                                 slot.Day,
                                 slotStart,
-                                slotEnd);
+                                slotEnd,
+                                tutorId: request.TutorId.Value);
 
                             if (ltRoom == null)
                             {

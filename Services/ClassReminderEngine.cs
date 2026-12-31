@@ -25,7 +25,7 @@ namespace HouseofTutorAPI.Services
     public static class ClassReminderEngine
     {
         // Remind exactly 15 minutes before the class
-        public const int LeadMinutes = 15;
+        public static int LeadMinutes => Limits.Current.ReminderLeadMinutes;
 
         // An UNACCEPTED reminder is re-sent every 2 minutes
         public const int ResendSeconds = 120;

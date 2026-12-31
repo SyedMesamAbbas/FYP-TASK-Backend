@@ -64,27 +64,25 @@ public sealed class LtRoomBoard
                 ? date == null ? Scheduling.SameDayName(day, booked.DayOfWeek.ToString()) : booked == date
                 : Scheduling.SameDayName(b.Day, day) && (date == null || !MovedAway(b, date.Value)))).ToList();
 
-    /// <summary>The usual rule: fewer bookings than the capacity, and no moved class in the room.</summary>
-    public bool CanShare(LtRoom room, string? day, DateOnly? date, TimeOnly start, TimeOnly end, out int booked)
+    /// <summary>
+    /// The one sharing rule, for every kind of class: a room holds up to the Admin's number of
+    /// different tutors at a time. A tutor already in it does not count against themself.
+    /// </summary>
+    public bool CanShare(LtRoom room, string? day, DateOnly? date, TimeOnly start, TimeOnly end, out int booked,
+        int? tutorId = null)
     {
-        var there = Occupying(room, day, date, start, end);
-        booked = there.Count;
-        return booked < Math.Max(room.Capacity, 1) && !there.Any(IsMovedClass);
+        var tutors = Occupying(room, day, date, start, end).Select(b => b.TutorId).Distinct().ToList();
+        booked = tutors.Count;
+        return tutors.Count(t => t != tutorId) < Limits.Current.TutorsPerLtRoom;
     }
 
-    /// <summary>A one-date booking of a student's class. Make-up bookings carry only a study group.</summary>
-    private static bool IsMovedClass(LtRoomBooking b) => b.ClassDate != null && b.StudentId != null;
-
-    /// <summary>
-    /// First room a moved class can have to itself: open, a seat for everyone and no other class.
-    /// The tutor's own bookings do not count, because the tutor was already found free.
-    /// </summary>
-    public LtRoom? RoomFor(int tutorId, int seats, DateOnly date, TimeOnly start, TimeOnly end)
+    /// <summary>First room that is open on the date and has a place for this tutor.</summary>
+    public LtRoom? RoomFor(int tutorId, DateOnly date, TimeOnly start, TimeOnly end)
     {
         var day = date.DayOfWeek.ToString();
-        return Rooms.FirstOrDefault(room => room.Capacity >= seats && IsOpen(room, day, date, start, end)
+        return Rooms.FirstOrDefault(room => IsOpen(room, day, date, start, end)
             && !Windows(room, day, date, "Unavailable").Any(s => Scheduling.Overlaps(s.Time, start, end))
-            && Occupying(room, day, date, start, end).All(b => b.TutorId == tutorId));
+            && CanShare(room, day, date, start, end, out _, tutorId));
     }
 }
 
@@ -114,12 +112,9 @@ public static class Scheduling
         return null;
     }
 
-    /// <summary>
-    /// LT_Room.capacity is the number of bookings a room can hold at once, matching how
-    /// tutor search already counts LT_Room_Booking. A room held by a moved class is not shared.
-    /// </summary>
+    /// <summary>Why this room cannot take the tutor on that date, or null.</summary>
     public static async Task<string?> RoomProblem(this HouseofTutorContext db, LtRoom room, DateOnly date,
-        TimeOnly start, TimeOnly end)
+        TimeOnly start, TimeOnly end, int? tutorId = null)
     {
         if (room.Status != "Active") return $"{room.RoomName} is not active.";
 
@@ -132,7 +127,7 @@ public static class Scheduling
             return $"{room.RoomName} is marked unavailable at this time.";
 
         var board = await db.LoadRoomBoard(date);
-        return board.CanShare(room, date.DayOfWeek.ToString(), date, start, end, out _)
+        return board.CanShare(room, date.DayOfWeek.ToString(), date, start, end, out _, tutorId)
             ? null : $"{room.RoomName} is fully booked at this time.";
     }
 
@@ -169,7 +164,7 @@ public static class Scheduling
     //   * only rooms with status "Active"
     //   * the room must be open ("Available") on that weekday and inside the
     //     requested time
-    //   * the number of concurrent "Booked" bookings must be below capacity
+    //   * fewer different tutors in it than the Admin's "tutors per LT room" setting
     // ---------------------------------------------------------------------
 
     /// <summary>Compares "Mon"/"Monday" style day names.</summary>
@@ -191,7 +186,7 @@ public static class Scheduling
     /// recurring weekly booking.
     /// </summary>
     public static async Task<LtRoomOption?> FindAvailableLtRoom(this HouseofTutorContext db,
-        string? day, TimeOnly start, TimeOnly end, DateOnly? date = null)
+        string? day, TimeOnly start, TimeOnly end, DateOnly? date = null, int? tutorId = null)
     {
         if (string.IsNullOrWhiteSpace(day) || end <= start) return null;
         var board = await db.LoadRoomBoard(date ?? PakistanTime.Today());
@@ -199,13 +194,13 @@ public static class Scheduling
         foreach (var room in board.Rooms)
         {
             if (!board.IsOpen(room, day, date, start, end)) continue;
-            if (!board.CanShare(room, day, date, start, end, out var booked)) continue;
+            if (!board.CanShare(room, day, date, start, end, out var booked, tutorId)) continue;
 
             return new LtRoomOption
             {
                 LtRoomId = room.LtRoomId,
                 RoomName = room.RoomName,
-                Capacity = Math.Max(room.Capacity, 1),
+                Capacity = Limits.Current.TutorsPerLtRoom,
                 BookedCount = booked
             };
         }

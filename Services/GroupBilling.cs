@@ -67,6 +67,21 @@ public static class GroupBilling
                 .Select(s => (s.MakeupStudentId, s.StudentId, s.AttendanceStatus,
                     // Older make-ups never asked the student.
                     s.VerificationStatus ?? "Accepted", s.AdminDate != null, s.GroupFeeId)));
+        // Late classes: an undecided fee waits like an unanswered record, an adjusted one is smaller.
+        var choices = await db.ClassFeeChoices.AsNoTracking()
+            .Where(c => c.TutorId == group.TutorId && c.ClassKind != "individual"
+                        && (c.Choice == null || c.Choice == TutorPerformance.Adjustment)).ToListAsync();
+        var byShare = choices.ToDictionary(c => (c.ClassKind, c.AttendanceId));
+        for (var i = 0; i < shares.Count; i++)
+        {
+            if (!byShare.TryGetValue((shares[i].Kind, shares[i].AttendanceId), out var choice)) continue;
+            shares[i] = choice.Choice == null
+                ? shares[i] with { Verification = "Pending" }
+                : shares[i] with
+                {
+                    Amount = EarningsCalculator.Money(shares[i].Amount * choice.TaughtMinutes / choice.ScheduledMinutes)
+                };
+        }
         return shares.OrderBy(s => s.ClassDate).ThenBy(s => s.StartTime).ToList();
 
         // Always splits over the same students in the same order, so billing one student early

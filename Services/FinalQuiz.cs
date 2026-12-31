@@ -16,8 +16,8 @@ public sealed record FinishedCourse(int CourseId, int? StudyGroupId, string? Gro
 /// <summary>Rules of the course completion quiz: who gets one, how it is marked, who earns a certificate.</summary>
 public static class FinalQuiz
 {
-    /// <summary>The pass mark of every course completion quiz, in percent. Change it only here.</summary>
-    public const decimal PassPercentage = 50m;
+    /// <summary>The pass mark of a new or re-saved draft quiz, in percent. A published quiz keeps its own.</summary>
+    public static decimal PassPercentage => Limits.Current.QuizPassPercentage;
 
     /// <summary>Assessment.assessment_type of these quizzes.</summary>
     public const string Type = "CompletionQuiz";

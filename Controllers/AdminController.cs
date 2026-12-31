@@ -2332,14 +2332,6 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
-                if (model.Capacity <= 0)
-                {
-                    return BadRequest(new
-                    {
-                        message = "Capacity must be greater than 0."
-                    });
-                }
-
 
                 // ============================================================
                 // STEP 3: CHECK DUPLICATE ROOM NAME
@@ -2443,7 +2435,7 @@ namespace HouseofTutorAPI.Controllers
                 var room = new LtRoom
                 {
                     RoomName = model.RoomName.Trim(),
-                    Capacity = model.Capacity,
+                    Capacity = Limits.Current.TutorsPerLtRoom,
                     Status = "Active",
                     CreatedDate = DateTime.Now
                 };
@@ -2689,14 +2681,6 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
-                if (model.Capacity <= 0)
-                {
-                    return BadRequest(new
-                    {
-                        message = "Capacity must be greater than 0."
-                    });
-                }
-
                 if (model.Schedules == null || model.Schedules.Count == 0)
                 {
                     return BadRequest(new
@@ -2828,7 +2812,7 @@ namespace HouseofTutorAPI.Controllers
                 // ============================================================
 
                 room.RoomName = model.RoomName.Trim();
-                room.Capacity = model.Capacity;
+                room.Capacity = Limits.Current.TutorsPerLtRoom;
 
                 // ============================================================
                 // STEP 7: UPDATE EXISTING SCHEDULES

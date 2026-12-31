@@ -87,7 +87,7 @@ public static class EarningsCalculator
                 var lines = new List<EarningLine>();
                 if (billed.Count > 0)
                 {
-                    var amounts = Split(fee.TotalFee, billed.Select(c => DurationMinutes(c.Time)).ToList());
+                    var amounts = Split(fee.TotalFee, billed.Select(c => (int)Math.Round(DurationMinutes(c.Time) * c.Factor)).ToList());
                     for (var i = 0; i < billed.Count; i++)
                         lines.Add(Line(key, fee.FeeId, billed[i], amounts[i], true));
                 }
@@ -116,7 +116,7 @@ public static class EarningsCalculator
             if (lastCourseFee == null) ledger.Lines.AddRange(Unbilled(open, null));
 
             IEnumerable<EarningLine> Unbilled(List<ClassRecord> rows, int? feeId) => rows
-                .Select(c => Line(key, feeId, c, Money(DurationMinutes(c.Time) / 60m * (c.AgreedRate ?? rate)), false));
+                .Select(c => Line(key, feeId, c, Money(DurationMinutes(c.Time) / 60m * (c.AgreedRate ?? rate) * c.Factor), false));
         }
 
         foreach (var line in ledger.Lines.Where(l => l.Status == null!)) line.Status = Pending;
@@ -296,6 +296,9 @@ public sealed record ClassRecord(int RequestId, int TutorId, int StudentId, int 
 {
     /// <summary>The rate agreed for the booking of this class; null = use the tutor's current rate.</summary>
     public decimal? AgreedRate { get; init; }
+
+    /// <summary>Below 1 when a late class is charged at the adjusted fee.</summary>
+    public decimal Factor { get; init; } = 1m;
 }
 
 public sealed record FeeRecord(int FeeId, int TutorId, int StudentId, int CourseId, decimal TotalFee, DateTime? CreatedDate,

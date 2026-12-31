@@ -43,6 +43,11 @@ public sealed class ProtectedFiles
         string.Join('/', cleanPath.Split('/').Select(Uri.EscapeDataString))
         + $"?{LinkParameter}=" + Uri.EscapeDataString(_files.Protect(cleanPath, LinkLifetime));
 
+    /// <summary>A profile photo stays loadable while a list is open; it shows only a face.</summary>
+    public string PhotoLink(string cleanPath) =>
+        string.Join('/', cleanPath.Split('/').Select(Uri.EscapeDataString))
+        + $"?{LinkParameter}=" + Uri.EscapeDataString(_files.Protect(cleanPath, TimeSpan.FromHours(12)));
+
     public bool HasValidLink(HttpRequest request) =>
         Read(_files, request.Query[LinkParameter]) is string path
         && string.Equals(path, request.Path.Value, StringComparison.Ordinal);

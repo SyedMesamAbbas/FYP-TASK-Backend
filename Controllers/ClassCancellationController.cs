@@ -107,6 +107,7 @@ public sealed class ClassCancellationController : ControllerBase
         dbSet.Add(cancellation);
         booking.Status = "Cancelled";
         await _db.CloseOpenMoves(booking);
+        await _db.FreeDatedLtRoom(booking);
         try
         {
             await _db.SaveChangesAsync(ct);
@@ -192,6 +193,7 @@ public sealed class ClassCancellationController : ControllerBase
         {
             booking.Status = "Cancelled";
             await _db.CloseOpenMoves(booking);
+            await _db.FreeDatedLtRoom(booking);
         }
         await _db.SaveChangesAsync(ct);
 

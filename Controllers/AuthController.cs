@@ -422,6 +422,19 @@ namespace HouseofTutorAPI.Controllers
         //}
 
 
+        /// <summary>The Admin's limits the app shows or checks, also before login.</summary>
+        [HttpGet("limits")]
+        [AllowAnonymous]
+        public IActionResult AppLimits()
+        {
+            var s = Limits.Current;
+            return Ok(new
+            {
+                s.TutorsPerLtRoom, s.StudentsPerGroup, s.AttendanceAutoAcceptDays, s.MaxRadiusKm,
+                s.ExtendedFeeMultiplier, s.ReminderLeadMinutes
+            });
+        }
+
         [HttpPost("register")]
         public async Task<IActionResult> Register([FromBody] RegisterDTO dto)
         {

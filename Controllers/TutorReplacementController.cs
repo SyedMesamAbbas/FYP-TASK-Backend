@@ -855,6 +855,7 @@ public class TutorReplacementController : ControllerBase
         bool studentHasLocation =
             TravelTimeService.IsValidCoordinate(student.Latitude, student.Longitude);
 
+        var photos = await db.TutorPhotos();
         var results = new List<(double score, object payload)>();
 
         // Fee range for inverse-fee scoring among candidates.
@@ -980,7 +981,7 @@ public class TutorReplacementController : ControllerBase
             {
                 tutor_id = c.TutorId,
                 tutor_name = c.TutorName,
-                profile_picture_url = (string?)null, // schema has no picture column; app draws initials avatar
+                profile_picture_url = photos.GetValueOrDefault(c.TutorId),
                 qualification = c.Tutor.Qualification,
                 experience = c.Tutor.Experience,
                 teaching_mode = c.Tutor.TeachingMode,

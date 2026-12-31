@@ -39,6 +39,10 @@ public sealed class EarningsService
         var freeClassIds = await _db.FreeClassIds(
             classes.Where(c => c.Status == "Complete").Select(c => c.RequestId).ToList());
         classes.RemoveAll(c => groupClassIds.Contains(c.RequestId) || freeClassIds.Contains(c.RequestId));
+        // Late classes charged at the adjusted fee earn that part only.
+        var factors = await _db.ClassFactors(classes.Select(c => c.RequestId).ToList());
+        classes = classes.Select(c => factors.TryGetValue(c.RequestId, out var factor)
+            ? c with { Factor = factor } : c).ToList();
 
         // Classes that are not billed yet are estimated at the rate the student agreed to.
         var agreed = (await _db.AgreedRates.AsNoTracking()

@@ -823,6 +823,8 @@ namespace HouseofTutorAPI.Controllers
                     }
                 ).ToListAsync();
 
+                var tutorPhotos = await db.TutorPhotos();
+
                 return Ok(new
                 {
                     success = true,
@@ -839,11 +841,7 @@ namespace HouseofTutorAPI.Controllers
                         tutor_id = x.TutorId,
                         tutor_name = x.TutorName,
 
-                        // The current Users table has no profile-picture
-                        // column. The React Native screen uses its bundled
-                        // avatar fallback when this value is null; no schema
-                        // or duplicate profile table is introduced here.
-                        profile_picture_url = (string?)null,
+                        profile_picture_url = tutorPhotos.GetValueOrDefault(x.TutorId),
                         average_rating = Math.Round(x.AverageRating, 2),
                         total_feedback = x.TotalFeedback,
                         // Keep the existing tutor-search field name as an
@@ -1506,6 +1504,8 @@ namespace HouseofTutorAPI.Controllers
                 var extraSkills = await db.ExtraSkillsFor(
                     eligibleTutors.Select(e => e.Item.TutorId).ToList(), verifiedOnly: true);
 
+                var photos = await db.TutorPhotos();
+
                 var result = eligibleTutors
                     .Select(e =>
                     {
@@ -1604,6 +1604,7 @@ namespace HouseofTutorAPI.Controllers
                         {
                             tutor_id = x.TutorId,
                             tutor_name = x.User.FullName,
+                            profile_picture_url = photos.GetValueOrDefault(x.TutorId),
                             location = string.IsNullOrWhiteSpace(x.Tutor.Location)
                                 ? (e.HasValidLocation ? null : "Location unavailable")
                                 : x.Tutor.Location,
@@ -2041,6 +2042,8 @@ namespace HouseofTutorAPI.Controllers
 
                 // ---------- STEP 7: BUILD THE COMPARISON PAYLOAD ----------
 
+                var photos = await db.TutorPhotos();
+
                 var result = tutors
                     .Select(t =>
                     {
@@ -2130,9 +2133,7 @@ namespace HouseofTutorAPI.Controllers
                             tutor_id = t.TutorId,
                             tutor_name = t.TutorName,
 
-                            // The schema has no profile-picture column, so the
-                            // app keeps drawing its existing initials avatar.
-                            profile_picture_url = (string?)null,
+                            profile_picture_url = photos.GetValueOrDefault(t.TutorId),
 
                             qualification = t.Qualification,
                             experience = t.Experience,
@@ -2506,9 +2507,7 @@ namespace HouseofTutorAPI.Controllers
                     tutor_id = tutor.TutorId,
                     tutor_name = tutor.TutorName,
 
-                    // No profile-picture column exists in the schema; the app
-                    // keeps using its initials avatar.
-                    profile_picture_url = (string?)null,
+                    profile_picture_url = (await db.TutorPhotos()).GetValueOrDefault(tutor.TutorId),
 
                     qualification = tutor.Qualification,
                     experience = tutor.Experience,
@@ -2704,50 +2703,10 @@ namespace HouseofTutorAPI.Controllers
                     .ToListAsync();
 
                 // =====================================================
-                // STEP 5: LOAD ACTIVE LT ROOMS
+                // STEP 5: LT ROOMS, OPENING TIMES AND BOOKINGS
                 // =====================================================
 
-                var ltRooms = await db.LtRooms
-                    .Where(r => r.Status == "Active")
-                    .Select(r => new
-                    {
-                        r.LtRoomId,
-                        r.RoomName,
-                        r.Capacity,
-                        r.Status
-                    })
-                    .ToListAsync();
-
-                // =====================================================
-                // STEP 5.1: LOAD LT ROOM SCHEDULES
-                // =====================================================
-
-                var ltRoomSchedules = await db.LtRoomSchedules
-                    .Where(x => x.Status == "Available")
-                    .ToListAsync();
-
-                // =====================================================
-                // STEP 5.2: LOAD ACTIVE LT BOOKINGS
-                // =====================================================
-
-                var ltToday = PakistanTime.Today();
-                var ltBookings = await db.LtRoomBookings
-                    .Where(x => x.Status == "Booked" && (x.ClassDate == null || x.ClassDate >= ltToday))
-                    .Select(x => new
-                    {
-                        x.LtBookingId,
-                        x.LtRoomId,
-                        x.TutorId,
-                        x.CourseId,
-                        x.StudentId,
-                        x.StudyGroupId,
-                        x.Day,
-                        x.StartTime,
-                        x.EndTime,
-                        x.ClassDate,
-                        x.Status
-                    })
-                    .ToListAsync();
+                var roomBoard = await db.LoadRoomBoard(PakistanTime.Today());
 
                 // =====================================================
                 // STEP 5.3: LOAD NON-VISITING TUTOR SCHEDULES
@@ -2979,59 +2938,26 @@ namespace HouseofTutorAPI.Controllers
                                 // FIND AVAILABLE LT ROOM
                                 // =================================================
 
-                                var availableLtRoom = ltRooms
+                                var slotStartTime = TimeOnly.FromTimeSpan(tutorStartTime);
+                                var slotEndTime = TimeOnly.FromTimeSpan(tutorEndTime);
+                                var availableLtRoom = roomBoard.Rooms
+                                    .Where(room => roomBoard.IsOpen(room, ts.SlotDay, null, slotStartTime, slotEndTime))
                                     .Select(room =>
                                     {
-                                        var roomSchedules = ltRoomSchedules
-                                            .Where(ls =>
-                                                ls.LtRoomId == room.LtRoomId &&
-                                                NormalizeDay(ls.Day) ==
-                                                    NormalizeDay(ts.SlotDay) &&
-                                                NormalizeTime(ls.Time) ==
-                                                    NormalizeTime(ts.SlotTime))
-                                            .ToList();
-
-                                        if (!roomSchedules.Any())
+                                        if (!roomBoard.CanShare(room, ts.SlotDay, null, slotStartTime, slotEndTime,
+                                                out var bookedCount, ts.TutorId))
                                         {
                                             return null;
                                         }
 
-                                        var roomBookings = ltBookings.Where(b =>
-                                            b.LtRoomId == room.LtRoomId &&
-                                            NormalizeDay(b.Day) ==
-                                                NormalizeDay(ts.SlotDay) &&
-                                            IsTimeOverlapping(
-                                                tutorStartTime,
-                                                tutorEndTime,
-                                                b.StartTime,
-                                                b.EndTime)).ToList();
-
-                                        int bookedCount = roomBookings.Count;
-
-                                        // Same rule as LtRoomBoard.CanShare: a moved class has the room to itself.
-                                        if (roomBookings.Any(b => b.ClassDate != null && b.StudentId != null))
-                                        {
-                                            return null;
-                                        }
-
-                                        int capacity =
-                                            room.Capacity > 0
-                                                ? room.Capacity
-                                                : 3;
-
-                                        if (bookedCount >= capacity)
-                                        {
-                                            return null;
-                                        }
-
+                                        var capacity = Limits.Current.TutorsPerLtRoom;
                                         return new
                                         {
                                             LtRoomId = room.LtRoomId,
                                             RoomName = room.RoomName,
                                             Capacity = capacity,
                                             BookedCount = bookedCount,
-                                            RemainingCapacity =
-                                                capacity - bookedCount
+                                            RemainingCapacity = Math.Max(0, capacity - bookedCount)
                                         };
                                     })
                                     .FirstOrDefault(x => x != null);
@@ -3233,6 +3159,8 @@ namespace HouseofTutorAPI.Controllers
                 var extraSkills = await db.ExtraSkillsFor(
                     tutorsWithCommonSlots.Select(x => x.TutorId).ToList(), verifiedOnly: true);
 
+                var photos = await db.TutorPhotos();
+
                 var result = tutorsWithCommonSlots
                     .Select(x =>
                     {
@@ -3312,8 +3240,7 @@ namespace HouseofTutorAPI.Controllers
                             latitude = tutorHasLocation ? x.Tutor.Latitude : (double?)null,
                             longitude = tutorHasLocation ? x.Tutor.Longitude : (double?)null,
                             is_location_available = tutorHasLocation,
-                            // No profile image field/path exists in the current SQL schema.
-                            profile_picture_url = (string?)null,
+                            profile_picture_url = photos.GetValueOrDefault(x.TutorId),
                             subject = selectedCourseTitle,
                             distance = distanceKm,
                             distance_km = distanceKm,
@@ -4108,7 +4035,7 @@ namespace HouseofTutorAPI.Controllers
                             var ltRoom = await db.FindAvailableLtRoom(
                                 slot.Day,
                                 TimeOnly.FromTimeSpan(slotStart),
-                                TimeOnly.FromTimeSpan(slotEnd));
+                                TimeOnly.FromTimeSpan(slotEnd), tutorId: tutorSlot.tutor_id);
 
                             if (ltRoom == null)
                             {
@@ -8846,7 +8773,7 @@ namespace HouseofTutorAPI.Controllers
                     CreatedByStudentId = student.StudentId,
                     TutorId = model.TutorId,
                     CourseId = model.CourseId,
-                    MaxStudents = 10,
+                    MaxStudents = Limits.Current.StudentsPerGroup,
                     Status = "Open",
                     CreatedDate = DateTime.Now,
                     // Every later class of the group is charged at today's rate.
@@ -8981,7 +8908,7 @@ namespace HouseofTutorAPI.Controllers
                     message = "This group does not have an approved Non-Visiting tutor."
                 });
 
-            int maxStudents = Math.Min(group.MaxStudents, 10);
+            int maxStudents = Math.Min(group.MaxStudents, Limits.Current.StudentsPerGroup);
 
             int membersCount = await db.StudyGroupMembers.CountAsync(m =>
                 m.StudyGroupId == group.StudyGroupId &&
@@ -9162,7 +9089,7 @@ namespace HouseofTutorAPI.Controllers
                 m.StudyGroupId == group.StudyGroupId &&
                 m.Status == "Active");
 
-            int maxStudents = Math.Min(group.MaxStudents, 10);
+            int maxStudents = Math.Min(group.MaxStudents, Limits.Current.StudentsPerGroup);
 
             if (memberCount >= maxStudents)
             {
@@ -9421,7 +9348,7 @@ namespace HouseofTutorAPI.Controllers
                     classSchedules,
                     weeklyClasses,
                     totalMembers = activeMembers,
-                    maxStudents = Math.Min(invitation.MaxStudents, 10)
+                    maxStudents = Math.Min(invitation.MaxStudents, Limits.Current.StudentsPerGroup)
                 });
             }
 
@@ -9619,7 +9546,7 @@ namespace HouseofTutorAPI.Controllers
                     });
                 }
 
-                int maxStudents = Math.Min(group.MaxStudents, 10);
+                int maxStudents = Math.Min(group.MaxStudents, Limits.Current.StudentsPerGroup);
 
                 int memberCount = await db.StudyGroupMembers.CountAsync(m =>
                     m.StudyGroupId == group.StudyGroupId &&
@@ -9782,7 +9709,7 @@ namespace HouseofTutorAPI.Controllers
                     m.StudyGroupId == group.StudyGroupId &&
                     m.Status == "Active");
 
-                int maxStudents = Math.Min(group.MaxStudents, 10);
+                int maxStudents = Math.Min(group.MaxStudents, Limits.Current.StudentsPerGroup);
 
                 result.Add(new
                 {
@@ -9846,7 +9773,7 @@ namespace HouseofTutorAPI.Controllers
             // What the student attended is payable now.
             var groupFee = await db.LeaveGroup(group, student.StudentId);
 
-            int maxStudents = Math.Min(group.MaxStudents, 10);
+            int maxStudents = Math.Min(group.MaxStudents, Limits.Current.StudentsPerGroup);
             int memberCount = await db.StudyGroupMembers.CountAsync(m =>
                 m.StudyGroupId == studyGroupId && m.Status == "Active");
 
@@ -10060,7 +9987,7 @@ namespace HouseofTutorAPI.Controllers
                 if (needsLtRoom)
                 {
                     room = await db.FindAvailableLtRoom(slot.Day,
-                        TimeOnly.FromTimeSpan(start), TimeOnly.FromTimeSpan(end));
+                        TimeOnly.FromTimeSpan(start), TimeOnly.FromTimeSpan(end), tutorId: tutorId);
 
                     if (room == null)
                         continue;

@@ -127,7 +127,7 @@ public static class ClassMoves
 
     private static LtRoom? RoomFor(MovePlan plan, DateOnly date, string? time) =>
         ClassRules.TryClassTime(time, out var start, out var end)
-            ? plan.Rooms!.RoomFor(plan.Original.TutorId!.Value, plan.People.Count, date, start, end) : null;
+            ? plan.Rooms!.RoomFor(plan.Original.TutorId!.Value, date, start, end) : null;
 
     /// <summary>True when everyone is free and, if one is needed, an LT room is too. Used for the free slot lists.</summary>
     public static async Task<bool> CanMoveTo(this HouseofTutorContext db, MovePlan plan, DateOnly date, string? time) =>
@@ -156,7 +156,7 @@ public static class ClassMoves
                      .Select(wanted.AddDays).Where(Allowed))
         {
             var starts = new HashSet<TimeOnly>();
-            foreach (var room in plan.Rooms.Rooms.Where(r => r.Capacity >= plan.People.Count))
+            foreach (var room in plan.Rooms.Rooms)
                 foreach (var window in plan.Rooms.Windows(room, date.DayOfWeek.ToString(), date))
                     if (Scheduling.TryRange(window.Time, out var from, out var to))
                         for (var s = from.ToTimeSpan(); s < to.ToTimeSpan(); s += TimeSpan.FromMinutes(30))

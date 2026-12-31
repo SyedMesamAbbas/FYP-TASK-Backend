@@ -24,6 +24,10 @@ public partial class User
 
     public DateTime AccountStatusChangedAt { get; set; }
 
+    /// <summary>Private file path such as "/ProfileImages/x.jpg". Served only by signed link.</summary>
+    [System.ComponentModel.DataAnnotations.Schema.Column("profile_image")]
+    public string? ProfileImage { get; set; }
+
     public virtual ICollection<Student> Students { get; set; } = new List<Student>();
 
     public virtual ICollection<TutorCourseEvidence> TutorCourseEvidences { get; set; } = new List<TutorCourseEvidence>();

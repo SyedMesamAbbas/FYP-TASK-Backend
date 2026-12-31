@@ -157,6 +157,14 @@ public sealed class CourseLeaveService
             // Classes shared by a study group are charged to its students instead.
             var groupClassIds = await _db.ChargedToGroup(completedRequests, cancellationToken);
 
+            // The course closes now, so undecided late-class fees take the adjustment.
+            var completedIds = completedRequests.Select(r => r.RequestId).ToList();
+            await _db.SettleChoices(await (from c in _db.ClassFeeChoices
+                join a in _db.IndividualClassAttendances on c.AttendanceId equals a.IndividualAttendanceId
+                where c.ClassKind == "individual" && c.Choice == null && completedIds.Contains(a.RequestId)
+                select c).ToListAsync(cancellationToken));
+            var factors = await _db.ClassFactors(completedIds, cancellationToken);
+
             // Classes the attendance does not allow are free.
             var freeClassIds = await _db.FreeClassIds(
                 completedRequests.Select(r => r.RequestId).ToList(), cancellationToken);
@@ -172,7 +180,7 @@ public sealed class CourseLeaveService
                         $"Completed class {completedRequest.RequestId} has an unreadable time range. No leave changes were saved.");
                 }
 
-                totalHours += classHours;
+                totalHours += classHours * factors.GetValueOrDefault(completedRequest.RequestId, 1m);
             }
 
             decimal hourlyRate = 0m;

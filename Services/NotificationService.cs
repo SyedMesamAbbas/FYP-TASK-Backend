@@ -242,7 +242,8 @@ public sealed class NotificationService
         if (data?.TutorUserId is not int userId) return;
         var rate = data.TutorId is int tutorId
             ? await _db.CourseRate(data.RequestGroupId, tutorId, data.StudentId, data.CourseId, ct) : null;
-        var amount = EarningsCalculator.Money(EarningsCalculator.DurationMinutes(data.Time) / 60m * (rate?.Charged ?? 0));
+        var factor = (await _db.ClassFactors(new[] { requestId }, ct)).GetValueOrDefault(requestId, 1m);
+        var amount = EarningsCalculator.Money(EarningsCalculator.DurationMinutes(data.Time) / 60m * (rate?.Charged ?? 0) * factor);
         if (amount <= 0) return;
         // The notification type CHECK constraint is reused to avoid a schema change.
         await CreateAsync(userId, "PaymentRecorded", "Added to pending balance",

@@ -26,7 +26,7 @@ public static class AttendanceRules
     public static bool Attended(string? status) => status is "Present" or "Late";
 
     /// <summary>Days a student has to answer before a record counts as accepted.</summary>
-    public const int AutoAcceptDays = 3;
+    public static int AutoAcceptDays => Limits.Current.AttendanceAutoAcceptDays;
 
     /// <summary>
     /// The one rule of which class is charged. The record must be accepted and the tutor
