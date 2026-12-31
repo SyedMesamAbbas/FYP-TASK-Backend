@@ -4280,7 +4280,7 @@ namespace HouseofTutorAPI.Controllers
 
                         // Only first tutor receives request immediately
                         ResponseDeadline = isFirstTutor
-                            ? now.AddMinutes(2)
+                            ? now.AddMinutes(Limits.Current.TutorReplyMinutes)
                             : null
                     };
 

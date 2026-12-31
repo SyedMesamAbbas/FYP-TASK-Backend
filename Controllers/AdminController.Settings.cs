@@ -57,6 +57,10 @@ namespace HouseofTutorAPI.Controllers
             if (s.ExtendedFeeMultiplier is < 1 or > 10) return "Extended radius fee multiplier must be from 1 to 10.";
             if (s.QuizPassPercentage is < 1 or > 100) return "Quiz pass percentage must be from 1 to 100.";
             if (s.ReminderLeadMinutes is < 5 or > 120) return "Class reminder time must be from 5 to 120 minutes.";
+            if (s.TutorReplyMinutes is < 1 or > 1440) return "Tutor reply time must be from 1 to 1440 minutes.";
+            if (s.FeedbackEditDays is < 1 or > 60) return "Class feedback edit days must be from 1 to 60.";
+            if (s.ResetRequestsPerDay is < 1 or > 20) return "Password reset requests per day must be from 1 to 20.";
+            if (s.ResetApprovedHours is < 1 or > 168) return "Hours to use an approved reset must be from 1 to 168.";
             return null;
         }
     }

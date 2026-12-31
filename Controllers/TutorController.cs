@@ -1424,7 +1424,7 @@ public partial class TutorController : ControllerBase
 
                         next.Status = "Pending";
                         next.RequestDate = now;
-                        next.ResponseDeadline = now.AddMinutes(2);
+                        next.ResponseDeadline = now.AddMinutes(Limits.Current.TutorReplyMinutes);
 
                         group.CurrentRequestId = next.RequestId;
                         promotedRequestId = next.RequestId;
@@ -1962,6 +1962,14 @@ public partial class TutorController : ControllerBase
                     // STUDY YEAR
                     // =====================================
 
+                    if (item.ExperienceYears is < 0 or > 60)
+                    {
+                        return BadRequest(new
+                        {
+                            message = "Years of experience must be between 0 and 60."
+                        });
+                    }
+
                     if (item.StudyYear.HasValue &&
                         (item.StudyYear.Value < 1900 ||
                          item.StudyYear.Value > DateTime.Now.Year))
@@ -2165,6 +2173,7 @@ public partial class TutorController : ControllerBase
 
                             Grade = grade,
                             Institute = institute,
+                            ExperienceYears = item.ExperienceYears,
 
                             // Save Yes / No answer.
                             LabCompleted = labCompleted,
@@ -2186,6 +2195,7 @@ public partial class TutorController : ControllerBase
 
                         tutorCourse.Grade = grade;
                         tutorCourse.Institute = institute;
+                        tutorCourse.ExperienceYears = item.ExperienceYears ?? tutorCourse.ExperienceYears;
 
                         // Update Yes / No answer.
                         tutorCourse.LabCompleted = labCompleted;
@@ -6547,6 +6557,9 @@ public partial class TutorController : ControllerBase
         public string PreviousTeacherInstitute { get; set; }
 
         public int? StudyYear { get; set; }
+
+        // Years the tutor has taught this subject.
+        public int? ExperienceYears { get; set; }
 
         public decimal HourlyRate { get; set; }
 

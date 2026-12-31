@@ -17,6 +17,12 @@ namespace HouseofTutorAPI.Models
         [Column("extended_fee_multiplier", TypeName = "decimal(4,2)")] public decimal ExtendedFeeMultiplier { get; set; } = 2;
         [Column("quiz_pass_percentage", TypeName = "decimal(5,2)")] public decimal QuizPassPercentage { get; set; } = 50;
         [Column("reminder_lead_minutes")] public int ReminderLeadMinutes { get; set; } = 15;
+
+        // Script: AdminSettingsMore.sql.
+        [Column("tutor_reply_minutes")] public int TutorReplyMinutes { get; set; } = 2;
+        [Column("feedback_edit_days")] public int FeedbackEditDays { get; set; } = 7;
+        [Column("reset_requests_per_day")] public int ResetRequestsPerDay { get; set; } = 3;
+        [Column("reset_approved_hours")] public int ResetApprovedHours { get; set; } = 24;
     }
 
     public partial class HouseofTutorContext

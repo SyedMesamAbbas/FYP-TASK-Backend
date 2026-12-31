@@ -27,7 +27,7 @@ namespace HouseofTutorAPI.Controllers
         [HttpPost]
         [AllowAnonymous]
         [RequestSizeLimit(ProfilePhotos.MaxBytes + 100_000)]
-        public async Task<IActionResult> Upload([FromForm] IFormFile? file, [FromForm] string? locationToken)
+        public async Task<IActionResult> Upload(IFormFile? file, [FromForm] string? locationToken)
         {
             int? userId = string.IsNullOrEmpty(locationToken) ? User.UserId() : tokens.SignupUser(locationToken);
             var user = userId == null ? null : await db.Users.FindAsync(userId.Value);

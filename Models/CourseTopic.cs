@@ -16,11 +16,14 @@ public partial class CourseTopic
 
     public string TopicName { get; set; } = null!;
 
+    /// <summary>Set on a special topic a student added for their own study requests; null on subject topics.</summary>
+    public int? StudentId { get; set; }
+
     public string? Description { get; set; }
 
     public int? TopicOrder { get; set; }
 
-    // Active | Inactive. Inactive topics stay in class history but cannot be picked again.
+    // Active | Inactive | Special. Special topics stay out of lists of Active topics. Inactive topics stay in class history but cannot be picked again.
     public string Status { get; set; } = "Active";
 
     public DateTime? CreatedDate { get; set; }

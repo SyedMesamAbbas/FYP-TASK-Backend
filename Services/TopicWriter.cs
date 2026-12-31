@@ -25,7 +25,7 @@ public static class TopicWriter
     {
         if (topics == null || topics.Count == 0) return 0;
 
-        var existing = await db.CourseTopics.Where(t => t.CourseId == courseId).ToListAsync();
+        var existing = await db.CourseTopics.Where(t => t.CourseId == courseId && t.StudentId == null).ToListAsync();
         var byName = existing.ToDictionary(t => t.TopicName.Trim(), StringComparer.OrdinalIgnoreCase);
         int order = existing.Max(t => t.TopicOrder) ?? 0;
         int count = 0;

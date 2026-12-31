@@ -1398,6 +1398,7 @@ public partial class HouseofTutorContext : DbContext
             entity.HasKey(e => new { e.TutorId, e.CourseId }).HasName("PK__Tutor_Co__A82FB27BA4857372");
 
             entity.ToTable("Tutor_Course");
+            entity.Property(e => e.ExperienceYears).HasColumnName("experience_years");
 
             entity.HasIndex(e => e.GradeVerificationStatus, "IX_TutorCourse_Verification");
 
@@ -2018,7 +2019,8 @@ public partial class HouseofTutorContext : DbContext
             entity.Property(e => e.Status).HasMaxLength(20).IsUnicode(false).HasColumnName("status");
             entity.Property(e => e.CreatedDate).HasDefaultValueSql("(getdate())").HasColumnType("datetime").HasColumnName("created_date");
 
-            entity.HasIndex(e => new { e.CourseId, e.TopicName }).IsUnique();
+            entity.Property(e => e.StudentId).HasColumnName("student_id");
+            entity.HasIndex(e => new { e.CourseId, e.TopicName }).IsUnique().HasFilter("[student_id] IS NULL");
 
             entity.HasOne(e => e.Course)
                 .WithMany()

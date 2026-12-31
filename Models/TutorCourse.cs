@@ -17,6 +17,9 @@ public partial class TutorCourse
 
     public string? Institute { get; set; }
 
+    /// <summary>Years the tutor says they have taught this subject.</summary>
+    public int? ExperienceYears { get; set; }
+
     public bool? LabCompleted { get; set; }
 
     public string GradeVerificationStatus { get; set; } = null!;

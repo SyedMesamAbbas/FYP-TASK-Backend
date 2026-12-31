@@ -198,6 +198,9 @@ public static class TopicStudy
     {
         var courses = await db.CourseTitles(rows.Select(r => r.CourseId));
         var topics = await db.TopicNames(rows.Select(r => r.TopicId));
+        var topicIds = rows.Select(r => r.TopicId).Distinct().ToList();
+        var special = (await db.CourseTopics.Where(t => topicIds.Contains(t.TopicId) && t.StudentId != null)
+            .Select(t => t.TopicId).ToListAsync()).ToHashSet();
         var tutors = await db.TutorNames(rows.Select(r => r.TutorId));
         var tutorIds = rows.Select(r => r.TutorId).Distinct().ToList();
         var studentIds = rows.Select(r => r.StudentId).Distinct().ToList();
@@ -258,6 +261,7 @@ public static class TopicStudy
                 tutorName = tutors.GetValueOrDefault(r.TutorId),
                 courseName = courses.GetValueOrDefault(r.CourseId),
                 topicName = topics.GetValueOrDefault(r.TopicId, "Topic"),
+                isSpecial = special.Contains(r.TopicId),
                 r.Level,
                 r.Problem,
                 sessionCount = r.SessionCount,

@@ -8,7 +8,8 @@ using Microsoft.EntityFrameworkCore;
 namespace HouseofTutorAPI.Controllers
 {
     public sealed record TopicStudyDto(int TutorId, int CourseId, int TopicId, string? Level, string? Problem,
-        List<TopicSlot>? Slots);
+        List<TopicSlot>? Slots,
+        string? TopicName = null);
     public sealed record SuggestionAnswerDto(bool Accept);
 
     public partial class StudentController
@@ -24,13 +25,15 @@ namespace HouseofTutorAPI.Controllers
             var ids = await db.StudentCourses.Where(sc => sc.StudentId == studentId).Select(sc => sc.CourseId).ToListAsync();
             var titles = await db.CourseTitles(ids);
             var topics = await db.CourseTopics.AsNoTracking()
-                .Where(t => ids.Contains(t.CourseId) && t.Status == "Active")
+                .Where(t => ids.Contains(t.CourseId)
+                            && (t.Status == "Active" || (t.Status == "Special" && t.StudentId == studentId)))
                 .OrderBy(t => t.TopicOrder).ThenBy(t => t.TopicId).ToListAsync();
             return Ok(ids.Select(id => new
             {
                 courseId = id,
                 courseName = titles.GetValueOrDefault(id),
-                topics = topics.Where(t => t.CourseId == id).Select(t => new { t.TopicId, t.TopicName })
+                topics = topics.Where(t => t.CourseId == id)
+                    .Select(t => new { t.TopicId, t.TopicName, isSpecial = t.StudentId != null })
             }).OrderBy(c => c.courseName));
         }
 
@@ -73,24 +76,58 @@ namespace HouseofTutorAPI.Controllers
             if (text?.Length > 1000) return BadRequest(new { message = "Keep the description within 1000 characters." });
             var level = string.IsNullOrWhiteSpace(dto.Level) ? CourseLevels.Beginner : CourseLevels.Normalize(dto.Level);
             if (level == null) return BadRequest(new { message = "Level must be Beginner, Medium or Advanced." });
-            if (!await db.CourseTopics.AnyAsync(t => t.TopicId == dto.TopicId && t.CourseId == dto.CourseId && t.Status == "Active"))
-                return BadRequest(new { message = "Choose a topic of this course." });
+            // The student's own topic: a name the subject or the student already has is reused.
+            var own = dto.TopicName?.Trim();
+            CourseTopic? topic;
+            if (dto.TopicId == 0 && !string.IsNullOrEmpty(own))
+            {
+                if (own.Length > 200) return BadRequest(new { message = "Keep the topic name within 200 characters." });
+                var named = await db.CourseTopics.Where(t => t.CourseId == dto.CourseId && t.TopicName == own
+                        && ((t.StudentId == null && t.Status == "Active") || t.StudentId == studentId))
+                    .OrderBy(t => t.StudentId == null ? 0 : 1).FirstOrDefaultAsync();
+                topic = named ?? new CourseTopic
+                {
+                    CourseId = dto.CourseId,
+                    StudentId = studentId,
+                    TopicName = own,
+                    Description = text == null ? null : text[..Math.Min(text.Length, 500)],
+                    Status = "Special",
+                    CreatedDate = DateTime.Now
+                };
+            }
+            else
+            {
+                topic = await db.CourseTopics.FirstOrDefaultAsync(t => t.TopicId == dto.TopicId && t.CourseId == dto.CourseId
+                    && (t.Status == "Active" || (t.Status == "Special" && t.StudentId == studentId)));
+                if (topic == null) return BadRequest(new { message = "Choose a topic of this course." });
+            }
 
             var (quote, tutor, problem) = await db.TopicQuote(studentId.Value, dto.TutorId, dto.CourseId, level);
             if (problem != null) return BadRequest(new { message = problem });
             const string already = "You already have an open request for this topic. Cancel it before sending another.";
-            if (await db.TopicStudyRequests.AnyAsync(r => r.StudentId == studentId && r.TopicId == dto.TopicId
+            if (await db.TopicStudyRequests.AnyAsync(r => r.StudentId == studentId && r.TopicId == topic.TopicId
                     && (r.Status == "Pending" || r.Status == "Suggested")))
                 return Conflict(new { message = already });
             if (await db.SessionsProblem(studentId.Value, tutor!, slots, slots.Count) is string busy)
                 return Conflict(new { message = busy });
+
+            // Saved only now, so a refused request leaves no topic behind.
+            if (topic.TopicId == 0)
+            {
+                db.CourseTopics.Add(topic);
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateException ex) when (ex.InnerException is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 })
+                {
+                    return Conflict(new { message = already });
+                }
+            }
 
             var request = new TopicStudyRequest
             {
                 StudentId = studentId.Value,
                 TutorId = dto.TutorId,
                 CourseId = dto.CourseId,
-                TopicId = dto.TopicId,
+                TopicId = topic.TopicId,
                 Level = level,
                 Problem = text,
                 SessionCount = slots.Count,
@@ -108,7 +145,7 @@ namespace HouseofTutorAPI.Controllers
                 return Conflict(new { message = already });
             }
 
-            var name = (await db.TopicNames(new[] { dto.TopicId })).GetValueOrDefault(dto.TopicId, "a topic");
+            var name = topic.TopicName;
             await db.TellTutor(notifications, request, "New topic study request",
                 $"A student asks for help with {name} ({slots.Count} session(s), about Rs {request.EstimatedFee:N0}).");
             return Ok(new { message = "Your request was sent to the tutor. Nothing is charged now.", request.TopicRequestId, request.EstimatedFee });

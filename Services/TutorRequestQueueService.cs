@@ -131,7 +131,7 @@ namespace HouseofTutorAPI.Services
 
                 nextRequest.RequestDate = now;
 
-                nextRequest.ResponseDeadline = now.AddMinutes(2);
+                nextRequest.ResponseDeadline = now.AddMinutes(Limits.Current.TutorReplyMinutes);
 
                 group.CurrentRequestId = nextRequest.RequestId;
 

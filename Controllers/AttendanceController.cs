@@ -757,7 +757,8 @@ namespace HouseofTutorAPI.Controllers
             var existingTopicIds = record?.Topics.Select(t => t.TopicId).ToList() ?? new List<int>();
 
             var topics = await db.CourseTopics
-                .Where(t => t.CourseId == courseId && t.Status == "Active")
+                .Where(t => t.CourseId == courseId
+                            && (t.Status == "Active" || (t.Status == "Special" && t.StudentId == cls.StudentId)))
                 .OrderBy(t => t.TopicOrder).ThenBy(t => t.TopicId)
                 .Select(t => new { t.TopicId, t.TopicName })
                 .ToListAsync();
@@ -893,7 +894,8 @@ namespace HouseofTutorAPI.Controllers
 
                 int validTopics = await db.CourseTopics.CountAsync(t =>
                     topicIds.Contains(t.TopicId) && t.CourseId == courseId &&
-                    (t.Status == "Active" || alreadyOnRecord.Contains(t.TopicId)));
+                    (t.Status == "Active" || (t.Status == "Special" && t.StudentId == cls.StudentId)
+                        || alreadyOnRecord.Contains(t.TopicId)));
                 if (validTopics != topicIds.Count)
                     return BadRequest(new { message = "One or more topics do not belong to this class's subject." });
 

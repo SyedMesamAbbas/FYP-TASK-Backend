@@ -25,7 +25,8 @@ public sealed record ClassFeedbackInput(int RequestId, int? StudyGroupId, int St
 [ClassFeedbackErrors]
 public sealed class ClassFeedbackController : ControllerBase
 {
-    private const int EditDays = 7, ClassesShown = 60;
+    private const int ClassesShown = 60;
+    private static int EditDays => Limits.Current.FeedbackEditDays;
 
     // Best first, so a lower position is a better level.
     private static readonly string[] Understandings = { "Excellent", "Good", "Average", "Needs Improvement" };

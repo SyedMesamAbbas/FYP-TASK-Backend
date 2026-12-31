@@ -16,9 +16,9 @@ namespace HouseofTutorAPI.Controllers;
 [Route("api/[controller]")]
 public class PasswordResetController : ControllerBase
 {
-    private const int MaxRequestsPerDay = 3;
+    private static int MaxRequestsPerDay => Limits.Current.ResetRequestsPerDay;
     private const int PendingDays = 7;
-    private const int ApprovedHours = 24;
+    private static int ApprovedHours => Limits.Current.ResetApprovedHours;
     private const string CodeLetters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     private readonly HouseofTutorContext db;
@@ -190,7 +190,7 @@ public class PasswordResetController : ControllerBase
         return Ok(new
         {
             message = dto.Approve
-                ? "Approved. The user has 24 hours to set a new password."
+                ? $"Approved. The user has {ApprovedHours} hour(s) to set a new password."
                 : "Request rejected."
         });
     }

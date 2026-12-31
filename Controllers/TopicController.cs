@@ -20,7 +20,7 @@ namespace HouseofTutorAPI.Controllers
             var course = await db.Courses.FirstOrDefaultAsync(c => c.CourseId == courseId);
             if (course == null) return NotFound(new { message = "Subject not found." });
 
-            var topics = await db.CourseTopics.Where(t => t.CourseId == courseId)
+            var topics = await db.CourseTopics.Where(t => t.CourseId == courseId && t.StudentId == null)
                 .OrderBy(t => t.TopicOrder).ThenBy(t => t.TopicId)
                 .Select(t => new
                 {
@@ -57,7 +57,7 @@ namespace HouseofTutorAPI.Controllers
         [HttpPut("{topicId}")]
         public async Task<IActionResult> UpdateTopic(int topicId, [FromBody] UpdateTopicDto dto)
         {
-            var topic = await db.CourseTopics.FirstOrDefaultAsync(t => t.TopicId == topicId);
+            var topic = await db.CourseTopics.FirstOrDefaultAsync(t => t.TopicId == topicId && t.StudentId == null);
             if (topic == null) return NotFound(new { message = "Topic not found." });
 
             if (string.IsNullOrWhiteSpace(dto.TopicName))
@@ -67,7 +67,7 @@ namespace HouseofTutorAPI.Controllers
             if (error != null) return BadRequest(new { message = error });
 
             string name = dto.TopicName.Trim();
-            if (await db.CourseTopics.AnyAsync(t => t.CourseId == topic.CourseId &&
+            if (await db.CourseTopics.AnyAsync(t => t.CourseId == topic.CourseId && t.StudentId == null &&
                     t.TopicId != topicId && t.TopicName.ToLower() == name.ToLower()))
                 return Conflict(new { message = "Another topic of this subject already has that name." });
 
@@ -88,7 +88,7 @@ namespace HouseofTutorAPI.Controllers
         [HttpDelete("{topicId}")]
         public async Task<IActionResult> DeleteTopic(int topicId)
         {
-            var topic = await db.CourseTopics.FirstOrDefaultAsync(t => t.TopicId == topicId);
+            var topic = await db.CourseTopics.FirstOrDefaultAsync(t => t.TopicId == topicId && t.StudentId == null);
             if (topic == null) return NotFound(new { message = "Topic not found." });
 
             bool used = await db.GroupClassTopics.AnyAsync(x => x.TopicId == topicId)
