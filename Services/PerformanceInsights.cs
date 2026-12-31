@@ -323,7 +323,7 @@ public static class PerformanceInsightData
         var topics = await db.CourseTopics.AsNoTracking()
             .Where(t => courseIds.Contains(t.CourseId) && (t.Status == "Active" || assessed.Contains(t.TopicId)))
             .OrderBy(t => t.TopicOrder ?? int.MaxValue).ThenBy(t => t.TopicId)
-            .Select(t => new { t.CourseId, t.TopicId, t.TopicName }).ToListAsync(ct);
+            .Select(t => new { t.CourseId, t.TopicId, t.TopicName, t.StudentId }).ToListAsync(ct);
         var now = PakistanTime.Now();
         var overdue = await db.AssessmentStudents.AsNoTracking()
             .Where(s => ids.Contains(s.StudentId) && s.SubmittedAt == null && s.ResultPublishedAt == null && !s.IsAbsent
@@ -340,7 +340,7 @@ public static class PerformanceInsightData
         var names = await db.StudentNames(ids);
         var titles = await db.CourseTitles(courseIds);
 
-        var topicsOf = topics.ToLookup(t => t.CourseId, t => (t.TopicId, t.TopicName));
+        var topicsOf = topics.ToLookup(t => t.CourseId);
         var resultsOf = results.ToLookup(r => (r.CourseId, r.StudentId));
         var classesOf = attendance.ToLookup(a => (a.CourseId, a.StudentId));
         var allClasses = attendance.ToLookup(a => a.StudentId);
@@ -349,7 +349,9 @@ public static class PerformanceInsightData
 
         return ids.Where(names.ContainsKey).Select(id => PerformanceInsights.Student(id, names[id],
             coursesOf[id].Select(c => new SubjectData(c, titles.GetValueOrDefault(c, "Untitled course"),
-                resultsOf[(c, id)].ToList(), classesOf[(c, id)].ToList(), topicsOf[c].ToList(),
+                resultsOf[(c, id)].ToList(), classesOf[(c, id)].ToList(), 
+                // A special topic belongs to one student's report only.
+                topicsOf[c].Where(t => t.StudentId == null || t.StudentId == id).Select(t => (t.TopicId, t.TopicName)).ToList(),
                 overdue.Count(o => o.StudentId == id && o.CourseId == c),
                 ratings.Count(r => r.StudentId == id && r.CourseId == c))).ToList(),
             allClasses[id].ToList(), limits, today)).ToList();

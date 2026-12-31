@@ -54,6 +54,26 @@ public static class AcademicData
         return owns ? members : new List<int>();
     }
 
+    /// <summary>The student whose special topics are in the list, or null when it has none.</summary>
+    public static async Task<int?> TopicOwner(this HouseofTutorContext db, IEnumerable<int> topicIds)
+    {
+        var ids = topicIds.ToList();
+        return await db.CourseTopics.AsNoTracking().Where(t => ids.Contains(t.TopicId) && t.StudentId != null)
+            .Select(t => t.StudentId).FirstOrDefaultAsync();
+    }
+
+    /// <summary>
+    /// Who an assessment may go to: its eligible students, or only the owner when it covers a
+    /// special topic. The assessment's Topics must be loaded.
+    /// </summary>
+    public static async Task<List<int>> Recipients(this HouseofTutorContext db, Assessment a)
+    {
+        var eligible = await db.EligibleStudents(a.TutorId, a.CourseId, a.StudyGroupId);
+        return await db.TopicOwner(a.Topics.Select(t => t.TopicId)) is int owner
+            ? eligible.Where(s => s == owner).ToList()
+            : eligible;
+    }
+
     /// <summary>
     /// Results for published or closed assessments. Drafts never leave the tutor's own screens,
     /// and an unpublished mark is blanked here so no report can leak it.

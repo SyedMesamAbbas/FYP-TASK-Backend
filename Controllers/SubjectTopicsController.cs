@@ -10,6 +10,8 @@ namespace HouseofTutorAPI.Controllers;
 /// Everything about one student's subject, grouped by topic. Read only. A student sees their
 /// own; a tutor sees a student they teach, and only their own assignments, files and classes.
 /// </summary>
+public sealed record SpecialTopicDto(string? TopicName, string? Description);
+
 [ApiController]
 [Route("api/[controller]")]
 [Authorize(Roles = "Student,Tutor")]
@@ -111,6 +113,12 @@ public sealed class SubjectTopicsController : ControllerBase
             .OrderBy(t => t.StudentId == null ? 0 : 1).ThenBy(t => t.TopicOrder).ThenBy(t => t.TopicId)
             .ToListAsync();
 
+        // A student may remove their own topic until something uses it.
+        var removable = new HashSet<int>();
+        if (tutorId == null)
+            foreach (var own in topics.Where(t => t.StudentId == student && !used.Contains(t.TopicId)))
+                if (!await TopicWriter.InUse(db, own.TopicId)) removable.Add(own.TopicId);
+
         object Assessment(AssessmentStudent s) => new
         {
             s.Assessment.AssessmentId,
@@ -132,6 +140,8 @@ public sealed class SubjectTopicsController : ControllerBase
                 t.TopicName,
                 t.Description,
                 isSpecial = t.StudentId != null,
+                canAddTasks = tutorId != null && t.Status != "Inactive",
+                canDelete = removable.Contains(t.TopicId),
                 assessments = assessments.Where(a => a.Assessment.Topics.Any(x => x.TopicId == t.TopicId)).Select(Assessment),
                 tasks = tasks.Where(x => x.TopicId == t.TopicId)
                     .Select(x => new { x.StudyTaskId, x.Activity, date = x.TaskDate, x.Minutes, x.Status }),
@@ -145,5 +155,58 @@ public sealed class SubjectTopicsController : ControllerBase
                 materials = materials.Where(m => m.TopicId == null).Select(Material)
             }
         });
+    }
+
+    /// <summary>A student's own (special) topic. Only they and their tutors of this subject see it.</summary>
+    [Authorize(Roles = "Student"), HttpPost("{courseId:int}")]
+    public async Task<IActionResult> AddSpecial(int courseId, SpecialTopicDto dto)
+    {
+        if (await db.StudentIdOf(User.UserId()) is not int studentId
+            || !await db.StudentCourses.AnyAsync(c => c.StudentId == studentId && c.CourseId == courseId))
+            return NotFound(new { message = "Subject not found." });
+
+        var name = dto.TopicName?.Trim() ?? "";
+        var description = dto.Description?.Trim() ?? "";
+        if (name == "") return BadRequest(new { message = "Enter the name of your topic." });
+        if (name.Length > 200) return BadRequest(new { message = "Keep the topic name within 200 characters." });
+        if (description.Length > 500) return BadRequest(new { message = "Keep the description within 500 characters." });
+
+        const string taken = "This subject already has a topic with that name.";
+        if (await db.CourseTopics.AnyAsync(t => t.CourseId == courseId && t.TopicName == name
+                && ((t.StudentId == null && t.Status == "Active") || t.StudentId == studentId)))
+            return Conflict(new { message = taken });
+
+        var topic = new CourseTopic
+        {
+            CourseId = courseId,
+            StudentId = studentId,
+            TopicName = name,
+            Description = description == "" ? null : description,
+            Status = "Special",
+            CreatedDate = DateTime.Now
+        };
+        db.CourseTopics.Add(topic);
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateException ex) when (ex.InnerException is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 })
+        {
+            return Conflict(new { message = taken });
+        }
+        return Ok(new { message = "Topic added. Your tutors of this subject can see it.", topic.TopicId });
+    }
+
+    [Authorize(Roles = "Student"), HttpDelete("special/{topicId:int}")]
+    public async Task<IActionResult> DeleteSpecial(int topicId)
+    {
+        var studentId = await db.StudentIdOf(User.UserId());
+        var topic = studentId == null ? null
+            : await db.CourseTopics.FirstOrDefaultAsync(t => t.TopicId == topicId && t.StudentId == studentId);
+        if (topic == null) return NotFound(new { message = "Topic not found." });
+
+        const string used = "This topic is already used in a class, request, task or file, so it cannot be deleted.";
+        if (await TopicWriter.InUse(db, topicId)) return Conflict(new { message = used });
+        db.CourseTopics.Remove(topic);
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateException) { return Conflict(new { message = used }); }
+        return Ok(new { message = "Topic deleted." });
     }
 }

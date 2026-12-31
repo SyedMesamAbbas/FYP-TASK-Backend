@@ -91,24 +91,14 @@ namespace HouseofTutorAPI.Controllers
             var topic = await db.CourseTopics.FirstOrDefaultAsync(t => t.TopicId == topicId && t.StudentId == null);
             if (topic == null) return NotFound(new { message = "Topic not found." });
 
-            bool used = await db.GroupClassTopics.AnyAsync(x => x.TopicId == topicId)
-                        || await db.IndividualClassTopics.AnyAsync(x => x.TopicId == topicId)
-                        || await db.MakeupClassTopics.AnyAsync(x => x.TopicId == topicId)
-                        || await db.RequestMakeupTopics.AnyAsync(x => x.TopicId == topicId)
-                        || await db.TopicStudyRequests.AnyAsync(x => x.TopicId == topicId)
-                        || await db.AssessmentTopics.AnyAsync(x => x.TopicId == topicId)
-                        || await db.InStudyPlan(topicId)
-                        || await db.InLessonPlan(topicId)
-                        || await db.InClassFeedback(topicId)
-                        || await db.TopicFeedbacks.AnyAsync(x => x.TopicId == topicId);
-            if (used)
+            if (await TopicWriter.InUse(db, topicId))
             {
                 // Class history refers to it, so keep the row and hide it from new classes.
                 topic.Status = "Inactive";
                 await db.SaveChangesAsync();
                 return Ok(new
                 {
-                    message = "This topic is part of class records, so it was deactivated instead of deleted.",
+                    message = "This topic is used in classes, tasks or files, so it was deactivated instead of deleted.",
                     deactivated = true
                 });
             }

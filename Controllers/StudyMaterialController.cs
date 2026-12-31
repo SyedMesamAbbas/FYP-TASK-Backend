@@ -44,6 +44,8 @@ public class StudyMaterialController : ControllerBase
             {
                 m.MaterialId, m.CourseId, c.CourseTitle, m.TutorId, TutorName = t.User!.FullName,
                 m.TopicId, TopicName = topic == null ? null : topic.TopicName,
+                OnlyFor = db.Students.Where(s => topic != null && s.StudentId == topic.StudentId)
+                    .Select(s => s.User!.FullName).FirstOrDefault(),
                 m.Title, m.Description, FileName = m.OriginalName, m.SizeBytes, m.UploadedAt
             }).ToListAsync()).Cast<object>().ToList();
 
@@ -58,10 +60,21 @@ public class StudyMaterialController : ControllerBase
             .Select(c => new { c.CourseId, c.CourseTitle }).ToListAsync();
         var ids = courses.Select(c => c.CourseId).ToList();
         var topics = await db.CourseTopics.AsNoTracking()
-            .Where(t => ids.Contains(t.CourseId) && t.Status == "Active")
-            .OrderBy(t => t.TopicOrder).ThenBy(t => t.TopicId)
-            .Select(t => new { t.TopicId, t.CourseId, t.TopicName }).ToListAsync();
-        return Ok(new { courses, topics });
+            .Where(t => ids.Contains(t.CourseId) && (t.Status == "Active" || t.Status == "Special"))
+            .OrderBy(t => t.StudentId == null ? 0 : 1).ThenBy(t => t.TopicOrder).ThenBy(t => t.TopicId)
+            .Select(t => new { t.TopicId, t.CourseId, t.TopicName, t.StudentId }).ToListAsync();
+        var teaching = await db.Teaching(tutor.TutorId);
+        topics = topics.Where(t => t.StudentId == null || teaching.Contains((t.CourseId, t.StudentId.Value))).ToList();
+        var owners = await db.StudentNames(topics.Where(t => t.StudentId != null).Select(t => t.StudentId!.Value).Distinct().ToList());
+        return Ok(new
+        {
+            courses,
+            topics = topics.Select(t => new
+            {
+                t.TopicId, t.CourseId, t.TopicName, t.StudentId,
+                studentName = t.StudentId is int owner ? owners.GetValueOrDefault(owner, "Student") : null
+            })
+        });
     }
 
     [Authorize(Roles = "Tutor")]
@@ -87,9 +100,16 @@ public class StudyMaterialController : ControllerBase
             return BadRequest(new { message = "The title or description is too long." });
         if (!await MyCourses(tutor.TutorId).AnyAsync(c => c.CourseId == form.CourseId))
             return BadRequest(new { message = "Choose one of your verified courses." });
-        if (form.TopicId != null && !await db.CourseTopics.AnyAsync(t =>
-                t.TopicId == form.TopicId && t.CourseId == form.CourseId && t.Status == "Active"))
-            return BadRequest(new { message = "This topic does not belong to the course." });
+        var teaching = await db.Teaching(tutor.TutorId);
+        int? owner = null; // Set when the file is for a student's special topic.
+        if (form.TopicId != null)
+        {
+            var topic = await db.CourseTopics.AsNoTracking().FirstOrDefaultAsync(t => t.TopicId == form.TopicId
+                && t.CourseId == form.CourseId && (t.Status == "Active" || t.Status == "Special"));
+            owner = topic?.StudentId;
+            if (topic == null || (owner is int student && !teaching.Contains((form.CourseId, student))))
+                return BadRequest(new { message = "This topic does not belong to the course." });
+        }
         if (form.File == null) return BadRequest(new { message = "Choose a file." });
         if (SubmissionStorage.Validate(new[] { form.File }) is string problem)
             return BadRequest(new { message = problem });
@@ -119,8 +139,8 @@ public class StudyMaterialController : ControllerBase
             throw;
         }
 
-        var studentIds = (await db.Teaching(tutor.TutorId))
-            .Where(x => x.CourseId == form.CourseId).Select(x => x.StudentId).ToList();
+        var studentIds = teaching.Where(x => x.CourseId == form.CourseId && (owner == null || x.StudentId == owner))
+            .Select(x => x.StudentId).ToList();
         var userIds = await db.Students.AsNoTracking()
             .Where(s => studentIds.Contains(s.StudentId) && s.UserId != null)
             .Select(s => s.UserId!.Value).ToListAsync();
@@ -160,6 +180,9 @@ public class StudyMaterialController : ControllerBase
             .Where(m => booked.Any(r => r.TutorId == m.TutorId && r.CourseId == m.CourseId)
                         || groups.Any(g => g.StudyGroup.TutorId == m.TutorId
                                            && g.StudyGroup.CourseId == m.CourseId))
+            // A file on another student's special topic stays private.
+            .Where(m => !db.CourseTopics.Any(t => t.TopicId == m.TopicId && t.StudentId != null
+                                                  && t.StudentId != studentId))
             .Select(m => m.MaterialId).ToListAsync();
     }
 

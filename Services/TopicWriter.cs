@@ -7,6 +7,20 @@ namespace HouseofTutorAPI.Services;
 /// <summary>Validates and stages Course_Topic rows for a subject.</summary>
 public static class TopicWriter
 {
+    /// <summary>True when a class, task, file, request or feedback refers to the topic, so it must be kept.</summary>
+    public static async Task<bool> InUse(HouseofTutorContext db, int topicId) =>
+        await db.GroupClassTopics.AnyAsync(x => x.TopicId == topicId)
+        || await db.IndividualClassTopics.AnyAsync(x => x.TopicId == topicId)
+        || await db.MakeupClassTopics.AnyAsync(x => x.TopicId == topicId)
+        || await db.RequestMakeupTopics.AnyAsync(x => x.TopicId == topicId)
+        || await db.TopicStudyRequests.AnyAsync(x => x.TopicId == topicId)
+        || await db.AssessmentTopics.AnyAsync(x => x.TopicId == topicId)
+        || await db.StudyMaterials.AnyAsync(x => x.TopicId == topicId)
+        || await db.InStudyPlan(topicId)
+        || await db.InLessonPlan(topicId)
+        || await db.InClassFeedback(topicId)
+        || await db.TopicFeedbacks.AnyAsync(x => x.TopicId == topicId);
+
     public static string? Validate(List<TopicInputDto>? topics)
     {
         foreach (var t in topics ?? new())

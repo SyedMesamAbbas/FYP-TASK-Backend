@@ -57,8 +57,11 @@ public sealed class AssessmentController : ControllerBase
         var courseIds = teaching.Select(x => x.CourseId).Distinct().ToList();
         var titles = await db.CourseTitles(courseIds);
         var topics = await db.CourseTopics.AsNoTracking()
-            .Where(t => courseIds.Contains(t.CourseId) && t.Status == "Active")
-            .OrderBy(t => t.TopicOrder).ThenBy(t => t.TopicId).ToListAsync();
+            .Where(t => courseIds.Contains(t.CourseId) && (t.Status == "Active" || t.Status == "Special"))
+            .OrderBy(t => t.StudentId == null ? 0 : 1).ThenBy(t => t.TopicOrder).ThenBy(t => t.TopicId).ToListAsync();
+        // A special topic is offered only for a student this tutor teaches in the subject.
+        topics = topics.Where(t => t.StudentId == null || teaching.Contains((t.CourseId, t.StudentId.Value))).ToList();
+        var owners = await db.StudentNames(topics.Where(t => t.StudentId != null).Select(t => t.StudentId!.Value).Distinct().ToList());
         var groups = await db.StudyGroups.AsNoTracking()
             .Where(g => g.TutorId == tutor.TutorId && g.Status != "Cancelled").ToListAsync();
         return Ok(courseIds.OrderBy(id => titles.GetValueOrDefault(id)).Select(id => new
@@ -66,7 +69,11 @@ public sealed class AssessmentController : ControllerBase
             courseId = id,
             courseTitle = titles.GetValueOrDefault(id, "Untitled course"),
             studentCount = teaching.Count(x => x.CourseId == id),
-            topics = topics.Where(t => t.CourseId == id).Select(t => new { t.TopicId, t.TopicName }),
+            topics = topics.Where(t => t.CourseId == id).Select(t => new
+            {
+                t.TopicId, t.TopicName, t.StudentId,
+                studentName = t.StudentId is int owner ? owners.GetValueOrDefault(owner, "Student") : null
+            }),
             groups = groups.Where(g => g.CourseId == id).Select(g => new { g.StudyGroupId, g.GroupName })
         }));
     }
@@ -166,10 +173,17 @@ public sealed class AssessmentController : ControllerBase
                 && g.TutorId == tutorId && g.CourseId == input.CourseId))
             return "That study group is not yours for this subject.";
         var topics = input.TopicIds?.Distinct().ToList() ?? new();
-        if (topics.Count > 0 && await db.CourseTopics.CountAsync(t =>
-                topics.Contains(t.TopicId) && t.CourseId == input.CourseId && t.Status == "Active") != topics.Count)
-            return "One or more topics do not belong to this subject.";
-        return null;
+        if (topics.Count == 0) return null;
+        var chosen = await db.CourseTopics.AsNoTracking().Where(t => topics.Contains(t.TopicId)
+            && t.CourseId == input.CourseId && (t.Status == "Active" || t.Status == "Special")).ToListAsync();
+        if (chosen.Count != topics.Count) return "One or more topics do not belong to this subject.";
+
+        var owners = chosen.Where(t => t.StudentId != null).Select(t => t.StudentId!.Value).Distinct().ToList();
+        if (owners.Count == 0) return null;
+        if (owners.Count > 1) return "Choose special topics of one student only.";
+        if (input.StudyGroupId != null) return "A special topic goes to one student, so it cannot be used for a study group.";
+        return (await db.Teaching(tutorId)).Contains((input.CourseId, owners[0]))
+            ? null : "One or more topics do not belong to this subject.";
     }
 
     private static void Apply(Assessment a, AssessmentInput input)
@@ -327,7 +341,7 @@ public sealed class AssessmentController : ControllerBase
         var a = await Own(id, tutor.TutorId);
         if (a == null) return NoAssessment();
 
-        var eligible = await db.EligibleStudents(tutor.TutorId, a.CourseId, a.StudyGroupId);
+        var eligible = await db.Recipients(a);
         if (a.Status == "Published" && a.RetakeOfAssessmentId == null) await AddToRoster(a, eligible);
 
         var rows = await db.AssessmentStudents.AsNoTracking().Include(s => s.Files)
@@ -450,7 +464,7 @@ public sealed class AssessmentController : ControllerBase
         if (a.AssessmentType == "Assignment" && a.SubmissionDeadline <= PakistanTime.Now())
             return Bad("The submission deadline must be in the future.");
 
-        var eligible = await db.EligibleStudents(tutor.TutorId, a.CourseId, a.StudyGroupId);
+        var eligible = await db.Recipients(a);
         var rows = await db.AssessmentStudents.Where(s => s.AssessmentId == id).ToListAsync();
         var students = a.RetakeOfAssessmentId == null ? eligible
             : rows.Select(r => r.StudentId).Intersect(eligible).ToList();
@@ -495,7 +509,7 @@ public sealed class AssessmentController : ControllerBase
         var rootId = source.RetakeOfAssessmentId ?? source.AssessmentId;
         var rootStudents = await db.AssessmentStudents.Where(s => s.AssessmentId == rootId)
             .Select(s => s.StudentId).ToListAsync();
-        var eligible = await db.EligibleStudents(tutor.TutorId, source.CourseId, source.StudyGroupId);
+        var eligible = await db.Recipients(source);
         var students = (input.StudentIds ?? new()).Distinct().ToList();
         if (students.Count == 0) return Bad("Select the students who will retake.");
         if (students.Any(s => !eligible.Contains(s) || !rootStudents.Contains(s)))
@@ -539,7 +553,7 @@ public sealed class AssessmentController : ControllerBase
         if (entries.Select(e => e.StudentId).Distinct().Count() != entries.Count)
             return Bad("Each student can appear only once.");
 
-        var eligible = await db.EligibleStudents(tutor.TutorId, a.CourseId, a.StudyGroupId);
+        var eligible = await db.Recipients(a);
         var rows = await db.AssessmentStudents.Where(s => s.AssessmentId == id).ToListAsync();
         var names = await db.StudentNames(entries.Select(e => e.StudentId));
         foreach (var e in entries)

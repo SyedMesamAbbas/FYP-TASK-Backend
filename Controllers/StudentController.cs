@@ -893,8 +893,11 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("search-by-time-location-visiting-tutor")]
-        public async Task<IActionResult> SearchTutorByTimeAndLocation(double? userLat = null, double? userLng = null, int courseId = 0, string sortBy = "feedback", bool urgentSearch = false, bool urgent = false, string? level = null)
+        public async Task<IActionResult> SearchTutorByTimeAndLocation(double? userLat = null, double? userLng = null, int courseId = 0, string sortBy = "feedback", bool urgentSearch = false, bool urgent = false, string? level = null, int? sessions = null)
         {
+            if (sessions is < 1 or > TopicStudy.MaxSessions)
+                return BadRequest(new { message = $"Choose 1 to {TopicStudy.MaxSessions} sessions of one hour." });
+
             try
             {
                 var teachingLevel = CourseLevels.Normalize(level) ?? CourseLevels.Beginner;
@@ -959,6 +962,9 @@ namespace HouseofTutorAPI.Controllers
                 {
                     requiredSlotsPerWeek = 1;
                 }
+
+                // Topic help: one matching slot for each session, whatever the course plan is.
+                if (sessions != null) requiredSlotsPerWeek = sessions.Value;
 
                 string enrolledPlanType =
                     enrollment?.SelectedPlanType ?? "Normal";
@@ -1406,7 +1412,8 @@ namespace HouseofTutorAPI.Controllers
                 //  4 for Fast track 4x4).
                 tutorsWithCommonSlots = tutorsWithCommonSlots
                     .Where(x =>
-                        x.CommonSlots.Count(s => s.is_available) >=
+                        x.CommonSlots.Count(s => s.is_available
+                            && (sessions == null || s.in_my_schedule)) >=
                         requiredSlotsPerWeek)
                     .ToList();
 
@@ -1739,7 +1746,8 @@ namespace HouseofTutorAPI.Controllers
                 // STEP 11: NO RESULT
                 // =====================================================
 
-                if (result.Count == 0)
+                // Topic help gets an empty list; the app then explains the sessions and level.
+                if (result.Count == 0 && sessions == null)
                 {
                     return NotFound(new
                     {
@@ -2563,8 +2571,11 @@ namespace HouseofTutorAPI.Controllers
 
         [Authorize]
         [HttpGet("search-non-visiting-tutors")]
-        public async Task<IActionResult> SearchNonVisitingTutors(int courseId, string sortBy = "feedback", string? level = null)
+        public async Task<IActionResult> SearchNonVisitingTutors(int courseId, string sortBy = "feedback", string? level = null, int? sessions = null)
         {
+            if (sessions is < 1 or > TopicStudy.MaxSessions)
+                return BadRequest(new { message = $"Choose 1 to {TopicStudy.MaxSessions} sessions of one hour." });
+
             try
             {
                 var teachingLevel = CourseLevels.Normalize(level) ?? CourseLevels.Beginner;
@@ -2641,6 +2652,9 @@ namespace HouseofTutorAPI.Controllers
                 {
                     requiredSlotsPerWeek = 1;
                 }
+
+                // Topic help: one matching slot for each session, whatever the course plan is.
+                if (sessions != null) requiredSlotsPerWeek = sessions.Value;
 
                 string enrolledPlanType =
                     enrollment?.SelectedPlanType ?? "Normal";
@@ -3103,7 +3117,8 @@ namespace HouseofTutorAPI.Controllers
                 //  4 for Fast track 4x4).
                 tutorsWithCommonSlots = tutorsWithCommonSlots
                     .Where(x =>
-                        x.CommonSlots.Count(s => s.is_available) >=
+                        x.CommonSlots.Count(s => s.is_available
+                            && (sessions == null || s.in_my_schedule)) >=
                         requiredSlotsPerWeek)
                     .ToList();
 
@@ -3365,7 +3380,8 @@ namespace HouseofTutorAPI.Controllers
                 // STEP 10: NO RESULT
                 // =====================================================
 
-                if (result.Count == 0)
+                // Topic help gets an empty list; the app then explains the sessions and level.
+                if (result.Count == 0 && sessions == null)
                 {
                     return NotFound(new
                     {
