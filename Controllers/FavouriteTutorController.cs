@@ -159,6 +159,7 @@ namespace HouseofTutorAPI.Controllers
                     where
                         tutorIds.Contains(tc.TutorId) &&
                         tc.GradeVerificationStatus == "Verified"
+                        && !db.CourseRestrictions.Any(x => x.TutorId == tc.TutorId && x.CourseId == tc.CourseId && x.EndedAt == null)
 
                     orderby c.CourseTitle
 

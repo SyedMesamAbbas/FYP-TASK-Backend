@@ -456,11 +456,20 @@ namespace HouseofTutorAPI.Controllers
         }
 
         [HttpGet("all-feedback")]
-        public async Task<IActionResult> GetAllFeedback()
+        // Each filter is optional and they combine with AND. A tutor or student matches what they gave or received.
+        public async Task<IActionResult> GetAllFeedback(int? tutorId = null, int? studentId = null,
+            int? courseId = null, string? givenBy = null)
         {
+            if (!string.IsNullOrEmpty(givenBy) && givenBy != FeedbackRules.Student && givenBy != FeedbackRules.Tutor)
+                return BadRequest(new { message = "Given by must be Student or Tutor." });
+
             try
             {
                 var feedbacks = await db.Feedbacks
+                    .Where(f => (tutorId == null || f.TutorId == tutorId)
+                        && (studentId == null || f.StudentId == studentId)
+                        && (courseId == null || f.CourseId == courseId)
+                        && (string.IsNullOrEmpty(givenBy) || f.FeedbackBy == givenBy))
                     .Include(f => f.Student)
                         .ThenInclude(s => s.User)
                     .Include(f => f.Tutor)
@@ -495,7 +504,15 @@ namespace HouseofTutorAPI.Controllers
                             ? f.FeedbackDate.Value.ToString("hh:mm tt")
                             : "",
 
-                        feedbackBy = f.FeedbackBy ?? ""
+                        feedbackBy = f.FeedbackBy ?? "",
+
+                        giverRole = f.FeedbackBy ?? "",
+                        giverName = f.FeedbackBy == FeedbackRules.Student ? f.Student!.User!.FullName
+                            : f.FeedbackBy == FeedbackRules.Tutor ? f.Tutor!.User!.FullName : "",
+                        receiverRole = f.FeedbackBy == FeedbackRules.Student ? FeedbackRules.Tutor
+                            : f.FeedbackBy == FeedbackRules.Tutor ? FeedbackRules.Student : "",
+                        receiverName = f.FeedbackBy == FeedbackRules.Student ? f.Tutor!.User!.FullName
+                            : f.FeedbackBy == FeedbackRules.Tutor ? f.Student!.User!.FullName : ""
                     })
                     .ToListAsync();
 
@@ -509,6 +526,81 @@ namespace HouseofTutorAPI.Controllers
                     error = ex.InnerException?.Message ?? ex.Message
                 });
             }
+        }
+
+        /// <summary>Tutors, students and courses that appear in feedback, for the filters.</summary>
+        [HttpGet("all-feedback/options")]
+        public async Task<IActionResult> GetFeedbackFilterOptions()
+        {
+            var tutors = await db.Tutors.Where(t => db.Feedbacks.Any(f => f.TutorId == t.TutorId)
+                    || db.TopicFeedbacks.Any(f => f.TutorId == t.TutorId))
+                .Select(t => new { id = t.TutorId, name = t.User!.FullName }).OrderBy(x => x.name).ToListAsync();
+            var students = await db.Students.Where(s => db.Feedbacks.Any(f => f.StudentId == s.StudentId)
+                    || db.TopicFeedbacks.Any(f => f.StudentId == s.StudentId))
+                .Select(s => new { id = s.StudentId, name = s.User!.FullName }).OrderBy(x => x.name).ToListAsync();
+            var courses = await db.Courses.Where(c => db.Feedbacks.Any(f => f.CourseId == c.CourseId)
+                    || db.TopicFeedbacks.Any(f => f.CourseId == c.CourseId))
+                .Select(c => new { id = c.CourseId, name = c.CourseTitle }).OrderBy(x => x.name).ToListAsync();
+            return Ok(new { tutors, students, courses });
+        }
+
+        /// <summary>Topic-wise feedback, with the same filters and names as all-feedback.</summary>
+        [HttpGet("all-feedback/topics")]
+        public async Task<IActionResult> GetTopicFeedback(int? tutorId = null, int? studentId = null,
+            int? courseId = null, string? givenBy = null)
+        {
+            if (!string.IsNullOrEmpty(givenBy) && givenBy != FeedbackRules.Student && givenBy != FeedbackRules.Tutor)
+                return BadRequest(new { message = "Given by must be Student or Tutor." });
+
+            var rows = await db.TopicFeedbacks.AsNoTracking()
+                .Where(f => (tutorId == null || f.TutorId == tutorId)
+                    && (studentId == null || f.StudentId == studentId)
+                    && (courseId == null || f.CourseId == courseId)
+                    && (string.IsNullOrEmpty(givenBy) || f.FeedbackBy == givenBy))
+                .OrderByDescending(f => f.TopicFeedbackId)
+                .ToListAsync();
+
+            var students = await db.StudentNames(rows.Select(f => f.StudentId));
+            var tutors = await db.TutorNames(rows.Select(f => f.TutorId));
+            var courses = await db.CourseTitles(rows.Select(f => f.CourseId));
+            var topics = await db.TopicNames(rows.Select(f => f.TopicId));
+
+            return Ok(rows.Select(f =>
+            {
+                var byStudent = f.FeedbackBy == FeedbackRules.Student;
+                var student = students.GetValueOrDefault(f.StudentId) ?? "";
+                var tutor = tutors.GetValueOrDefault(f.TutorId) ?? "";
+                var given = f.FeedbackDate.AddHours(5); // stored in UTC, shown in Pakistan time
+                return new
+                {
+                    id = f.TopicFeedbackId,
+                    studentName = student,
+                    tutorName = tutor,
+                    courseName = courses.GetValueOrDefault(f.CourseId) ?? "",
+                    topicName = topics.GetValueOrDefault(f.TopicId) ?? "",
+                    classDate = f.ClassDate,
+                    feedbackText = f.Comment,
+                    rating = f.Rating,
+                    date = given.ToString("yyyy-MM-dd"),
+                    time = given.ToString("hh:mm tt"),
+                    feedbackBy = f.FeedbackBy,
+                    giverRole = f.FeedbackBy,
+                    giverName = byStudent ? student : tutor,
+                    receiverRole = byStudent ? FeedbackRules.Tutor : FeedbackRules.Student,
+                    receiverName = byStudent ? tutor : student
+                };
+            }));
+        }
+
+        [HttpDelete("delete-topic-feedback/{id}")]
+        public async Task<IActionResult> DeleteTopicFeedback(int id)
+        {
+            var feedback = await db.TopicFeedbacks.FindAsync(id);
+            if (feedback == null) return NotFound(new { message = "Feedback not found." });
+
+            db.TopicFeedbacks.Remove(feedback);
+            await db.SaveChangesAsync();
+            return Ok(new { success = true, message = "Feedback deleted successfully." });
         }
 
         [HttpDelete("delete-feedback/{id}")]

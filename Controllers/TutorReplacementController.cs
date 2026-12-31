@@ -99,7 +99,7 @@ public class TutorReplacementController : ControllerBase
             return (true, plan.RequestGroupId, string.Empty);
         }
 
-        var acceptedClass = await db.Requests
+        var acceptedClass = await db.CourseClasses()
             .Where(r =>
                 r.StudentId == studentId &&
                 r.CourseId == courseId &&
@@ -780,7 +780,8 @@ public class TutorReplacementController : ControllerBase
                 on new { tc.TutorId, tc.CourseId } equals new { tcr.TutorId, tcr.CourseId }
             where tc.CourseId == courseId &&
                   t.TutorId != currentTutorId &&
-                  tc.GradeVerificationStatus == "Verified" &&
+                  tc.GradeVerificationStatus == "Verified"
+                  && !db.CourseRestrictions.Any(x => x.TutorId == tc.TutorId && x.CourseId == tc.CourseId && x.EndedAt == null) &&
                   (t.Status == "Approved" || t.Status == "Active") &&
                   u.AccountStatus == "Active"
             select new
@@ -1492,7 +1493,8 @@ public class TutorReplacementController : ControllerBase
             // ONE database transaction (business rule 15). Everything is
             // re-loaded fresh INSIDE the transaction so no stale tracked
             // state from earlier queries can break the save.
-            using var transaction = await db.Database.BeginTransactionAsync();
+            // Serializable: the new tutor cannot get another class between the clash check and the transfer.
+            using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
 
             try
             {
@@ -1706,6 +1708,7 @@ public class TutorReplacementController : ControllerBase
                 // NEVER let a rollback failure hide the real error and hang
                 // the request (this caused the app's 408 timeouts).
                 await SafeRollbackAsync(transaction);
+                if (ClassRules.IsDeadlock(ex)) return Conflict(new { message = ClassRules.Busy });
 
                 string detail = FullExceptionText(ex);
                 Console.WriteLine($"[TutorReplacement] Transfer failed for request #{id}: {detail}");

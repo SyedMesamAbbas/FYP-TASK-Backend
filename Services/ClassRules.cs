@@ -39,6 +39,8 @@ public static class ClassRules
         if (!await db.TutorCourses.AnyAsync(tc => tc.TutorId == tutorId && tc.CourseId == courseId
                 && tc.GradeVerificationStatus == "Verified"))
             return "The selected tutor does not teach this subject.";
+        if (await db.IsCourseRestricted(tutorId, courseId))
+            return CourseRestrictionRules.Blocked;
         if (!await db.TutorCourseRates.AnyAsync(r => r.TutorId == tutorId && r.CourseId == courseId && r.HourlyRate > 0))
             return "The selected tutor has no approved fee for this subject.";
         return null;
@@ -61,6 +63,12 @@ public static class ClassRules
         end = TimeOnly.MaxValue;
         return true;
     }
+
+    /// <summary>The message when the database stopped one of two bookings made at the same moment.</summary>
+    public const string Busy = "Another change happened at the same time. Please try again.";
+
+    public static bool IsDeadlock(Exception ex) =>
+        ex.ToString().Contains("deadlocked", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Weekly sessions of a course plan: one class per slot and week.</summary>
     /// <summary>With a leave calendar, a date on leave is skipped and a week is added at the end instead.</summary>

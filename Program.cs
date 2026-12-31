@@ -146,6 +146,7 @@ builder.Services.AddHostedService<UpcomingClassNotificationService>();
 builder.Services.AddHostedService<TutorRequestQueueService>();
 builder.Services.AddHostedService<ClassReminderService>();
 builder.Services.AddHostedService<AttendanceAutoAcceptService>();
+builder.Services.AddHostedService<CourseRestrictionService>();
 
 // BUILD
 var app = builder.Build();

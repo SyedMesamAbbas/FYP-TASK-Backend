@@ -29,7 +29,7 @@ public static class FeedbackRules
     public static async Task<List<FeedbackEnrolment>> FeedbackEnrolments(
         this HouseofTutorContext db, string feedbackBy, int? studentId = null, int? tutorId = null)
     {
-        var enrolments = await db.Requests.AsNoTracking()
+        var enrolments = await db.CourseClasses().AsNoTracking()
             .Where(r => r.StudentId != null && r.TutorId != null && r.CourseId != null
                         && (r.Status == "Accepted" || r.Status == "Complete")
                         && (studentId == null || r.StudentId == studentId)
@@ -146,5 +146,117 @@ public static class FeedbackRules
         }
 
         return null;
+    }
+}
+/// <summary>A topic taught to one student in one class: what topic feedback can be given on.</summary>
+public sealed record TaughtTopic(
+    string ClassKind, int ClassId, int TopicId, int CourseId, int StudentId, int TutorId, DateOnly ClassDate);
+
+public static class TopicFeedbackRules
+{
+    /// <summary>
+    /// Topics recorded on a completed class that the tutor held and the student attended and has
+    /// not rejected. A topic of another course is ignored.
+    /// </summary>
+    public static async Task<List<TaughtTopic>> TaughtTopics(
+        this HouseofTutorContext db, int? studentId = null, int? tutorId = null)
+    {
+        var individual = await (
+            from a in db.IndividualClassAttendances
+            join t in db.IndividualClassTopics on a.IndividualAttendanceId equals t.IndividualAttendanceId
+            join c in db.CourseTopics on t.TopicId equals c.TopicId
+            where c.CourseId == a.CourseId && a.TutorStatus != "Absent" && a.VerificationStatus != "Rejected"
+                  && (studentId == null || a.StudentId == studentId) && (tutorId == null || a.TutorId == tutorId)
+            select new
+            {
+                Status = a.AttendanceStatus, Kind = "Individual", Id = a.IndividualAttendanceId,
+                t.TopicId, a.CourseId, a.StudentId, a.TutorId, a.ClassDate
+            }).AsNoTracking().ToListAsync();
+
+        var group = await (
+            from a in db.GroupClassAttendances
+            join g in db.GroupClasses on a.GroupClassId equals g.GroupClassId
+            join t in db.GroupClassTopics on g.GroupClassId equals t.GroupClassId
+            join c in db.CourseTopics on t.TopicId equals c.TopicId
+            where c.CourseId == g.CourseId && g.Status == "Completed" && g.TutorStatus != "Absent"
+                  && a.VerificationStatus != "Rejected"
+                  && (studentId == null || a.StudentId == studentId) && (tutorId == null || g.TutorId == tutorId)
+            select new
+            {
+                Status = a.AttendanceStatus, Kind = "Group", Id = g.GroupClassId,
+                t.TopicId, g.CourseId, a.StudentId, g.TutorId, g.ClassDate
+            }).AsNoTracking().ToListAsync();
+
+        var makeup = await (
+            from s in db.MakeupClassStudents
+            join m in db.MakeupClasses on s.MakeupClassId equals m.MakeupClassId
+            join t in db.MakeupClassTopics on m.MakeupClassId equals t.MakeupClassId
+            join c in db.CourseTopics on t.TopicId equals c.TopicId
+            where c.CourseId == m.CourseId && m.Status == "Completed" && m.TutorStatus != "Absent"
+                  && s.InvitationStatus != "Rejected" && s.VerificationStatus != "Rejected"
+                  && (studentId == null || s.StudentId == studentId) && (tutorId == null || m.TutorId == tutorId)
+            select new
+            {
+                Status = s.AttendanceStatus ?? "", Kind = "Makeup", Id = m.MakeupClassId,
+                t.TopicId, m.CourseId, s.StudentId, m.TutorId, m.ClassDate
+            }).AsNoTracking().ToListAsync();
+
+        return individual.Concat(group).Concat(makeup)
+            .Where(x => AttendanceRules.Attended(x.Status))
+            .Select(x => new TaughtTopic(x.Kind, x.Id, x.TopicId, x.CourseId, x.StudentId, x.TutorId, x.ClassDate))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Saves one side's feedback on a taught topic. The caller passes its own ID from the token;
+    /// a tutor also names the student. Returns the HTTP status and message when nothing was saved.
+    /// </summary>
+    public static async Task<(int Status, string? Error, TopicFeedback? Saved)> SubmitTopicFeedback(
+        this HouseofTutorContext db, string feedbackBy, int studentId, int? tutorId,
+        string? classKind, int classId, int topicId, int rating, string? comment)
+    {
+        const string duplicate = "You have already given feedback on this topic.";
+        comment = comment?.Trim();
+        if (rating < 1 || rating > 5)
+            return (400, "Rating must be between 1 and 5.", null);
+        if (string.IsNullOrEmpty(comment))
+            return (400, "Please write a comment.", null);
+        if (comment.Length > FeedbackRules.MaxCommentLength)
+            return (400, $"The comment can be at most {FeedbackRules.MaxCommentLength} characters.", null);
+
+        var taught = (await db.TaughtTopics(studentId, tutorId)).FirstOrDefault(t =>
+            t.ClassKind == classKind && t.ClassId == classId && t.TopicId == topicId);
+        if (taught == null)
+            return (404, "Feedback is only open for a topic covered in a class you both attended.", null);
+
+        if (await db.TopicFeedbacks.AnyAsync(f => f.ClassKind == taught.ClassKind && f.ClassId == classId
+                && f.TopicId == topicId && f.StudentId == studentId && f.FeedbackBy == feedbackBy))
+            return (409, duplicate, null);
+
+        var feedback = new TopicFeedback
+        {
+            StudentId = studentId,
+            TutorId = taught.TutorId,
+            CourseId = taught.CourseId,
+            TopicId = topicId,
+            ClassKind = taught.ClassKind,
+            ClassId = classId,
+            ClassDate = taught.ClassDate,
+            FeedbackBy = feedbackBy,
+            Rating = rating,
+            Comment = comment,
+            FeedbackDate = DateTime.UtcNow
+        };
+        db.TopicFeedbacks.Add(feedback);
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+        {
+            db.Entry(feedback).State = EntityState.Detached;
+            return (409, duplicate, null);
+        }
+        return (200, null, feedback);
     }
 }

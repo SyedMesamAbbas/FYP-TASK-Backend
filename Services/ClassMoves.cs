@@ -166,7 +166,7 @@ public static class ClassMoves
             foreach (var start in starts.OrderBy(s => Math.Abs((s - near).TotalMinutes) is var gap && gap > 720 ? 1440 - gap : gap).ThenBy(s => s))
             {
                 var time = ManualTime(original.Time ?? "", start.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), out _);
-                if (time == null || RoomFor(plan, date, time) is not LtRoom room) continue;
+                if (time == null || !SlotFormat.IsStandard(time) || RoomFor(plan, date, time) is not LtRoom room) continue;
                 if (++checks > 60) return found;
                 if (await db.MoveClash(plan, date, time) != null) continue;
                 found.Add(new RoomSuggestion(date, time, start.ToString("HH\\:mm"), room.RoomName));
@@ -266,6 +266,7 @@ public static class ClassMoves
                 if (newDate.DayOfWeek != originalDate.DayOfWeek || (day != null && !Scheduling.SameDay(day, newDate)))
                     return MoveResult.Fail("Selected date must have the same weekday as the original class.");
             }
+            if (!SlotFormat.IsStandard(time)) return MoveResult.Fail(SlotFormat.NotASlot);
 
             var plan = await db.PlanMove(original);
             var ids = plan.Originals.Select(r => (int?)r.RequestId).ToList();

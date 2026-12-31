@@ -2,6 +2,10 @@
 
 public sealed class Complaint
 {
+    /// <summary>Set by the Admin: only upheld complaints count towards a course restriction.</summary>
+    [System.ComponentModel.DataAnnotations.Schema.Column("is_upheld")] public bool IsUpheld { get; set; }
+    [System.ComponentModel.DataAnnotations.Schema.Column("is_serious")] public bool IsSerious { get; set; }
+
     public int ComplaintId { get; set; }
     public int ComplainantUserId { get; set; }
     public int AccusedUserId { get; set; }

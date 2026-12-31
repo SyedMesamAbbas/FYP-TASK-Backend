@@ -72,7 +72,7 @@ public sealed class PerformanceReportService
 
         // Booked classes use the same Accepted/Complete rule as the existing
         // student progress endpoint. Cancelled/replaced requests are excluded.
-        IQueryable<Request> requestQuery = db.Requests.AsNoTracking()
+        IQueryable<Request> requestQuery = db.CourseClasses().AsNoTracking()
             .Where(r => r.StudentId == studentId && r.CourseId.HasValue &&
                         (r.Status == "Accepted" || r.Status == "Complete"));
         if (tutorId.HasValue)

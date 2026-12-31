@@ -68,7 +68,7 @@ public static class AgreedRates
     }
 
     // Visiting tutors who also teach outside their radius charge double for a student there.
-    private static async Task<decimal> RadiusMultiplier(this HouseofTutorContext db, int tutorId, int? studentId,
+    public static async Task<decimal> RadiusMultiplier(this HouseofTutorContext db, int tutorId, int? studentId,
         CancellationToken ct = default)
     {
         var tutor = await db.Tutors.AsNoTracking().FirstOrDefaultAsync(t => t.TutorId == tutorId, ct);

@@ -14,7 +14,7 @@ public static class Recommendations
 
     /// <summary>The classes that show a student is learning, or has learned, with a tutor.</summary>
     public static IQueryable<Request> StudiedClasses(this HouseofTutorContext db) =>
-        db.Requests.Where(r => (r.Status == "Accepted" || r.Status == "Complete") &&
+        db.CourseClasses().Where(r => (r.Status == "Accepted" || r.Status == "Complete") &&
                                r.StudentId != null && r.TutorId != null && r.CourseId != null);
 
     /// <summary>Tutors recommended to this student for this course, keyed by tutor id.</summary>

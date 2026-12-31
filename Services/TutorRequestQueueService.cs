@@ -25,6 +25,10 @@ namespace HouseofTutorAPI.Services
                 {
                     await ProcessExpiredRequests(
                         stoppingToken);
+
+                    using (var scope = _scopeFactory.CreateScope())
+                        await scope.ServiceProvider.GetRequiredService<HouseofTutorContext>().ExpireTopicRequests(
+                            scope.ServiceProvider.GetRequiredService<NotificationService>(), stoppingToken);
                 }
                 catch (Exception ex)
                 {

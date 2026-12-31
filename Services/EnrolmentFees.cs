@@ -27,6 +27,7 @@ public static class EnrolmentFees
 
         var fee = await fees.FirstOrDefaultAsync(f => f.RequestGroupId == requestGroupId, ct);
         if (fee != null) return fee;
+        if (await db.IsTopicStudyGroup(requestGroupId)) return null;
 
         var started = await db.RequestGroups.Where(g => g.RequestGroupId == requestGroupId)
             .Select(g => g.CreatedDate).FirstOrDefaultAsync(ct);
@@ -76,7 +77,7 @@ public static class EnrolmentFees
     public static async Task<Dictionary<(int StudentId, int TutorId, int CourseId), DateTime?>>
         CompletedEnrolments(this HouseofTutorContext db, int? tutorId = null, int? studentId = null)
     {
-        var enrolments = await db.Requests.AsNoTracking()
+        var enrolments = await db.CourseClasses().AsNoTracking()
             .Where(r => r.StudentId != null && r.TutorId != null && r.CourseId != null
                         && (r.Status == "Accepted" || r.Status == "Complete")
                         && (tutorId == null || r.TutorId == tutorId)

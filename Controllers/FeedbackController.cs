@@ -7,6 +7,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace HouseofTutorAPI.Controllers;
 
+/// <summary>StudentId is read only when a tutor submits.</summary>
+public sealed record TopicFeedbackDto(
+    string? ClassKind, int ClassId, int TopicId, int StudentId, int Rating, string? Comment);
+
 public sealed class SubmitFeedbackDto
 {
     /// <summary>The tutor being rated (sent by a student) or the student (sent by a tutor).</summary>
@@ -27,7 +31,13 @@ public sealed class SubmitFeedbackDto
 public class FeedbackController : ControllerBase
 {
     private readonly HouseofTutorContext db;
-    public FeedbackController(HouseofTutorContext db) => this.db = db;
+    private readonly NotificationService notifications;
+
+    public FeedbackController(HouseofTutorContext db, NotificationService notifications)
+    {
+        this.db = db;
+        this.notifications = notifications;
+    }
 
     private sealed record Caller(string Role, int? StudentId, int? TutorId)
     {
@@ -149,6 +159,92 @@ public class FeedbackController : ControllerBase
         return error == null
             ? Ok(new { message = "Feedback submitted successfully" })
             : BadRequest(new { message = error });
+    }
+
+    // ---- Topic-wise feedback: one per side for each topic a student was taught in a class ----
+
+    [HttpGet("topics")]
+    public async Task<IActionResult> Topics()
+    {
+        var me = await CurrentCaller();
+        if (me == null) return NoProfile();
+
+        var taught = await db.TaughtTopics(me.StudentId, me.TutorId);
+        var saved = await db.TopicFeedbacks.AsNoTracking()
+            .Where(f => me.StudentId != null ? f.StudentId == me.StudentId : f.TutorId == me.TutorId)
+            .ToListAsync();
+
+        // Feedback already given stays listed even if its class record changes later.
+        var open = taught.Select(t => (t.ClassKind, t.ClassId, t.TopicId, t.StudentId)).ToHashSet();
+        var all = taught.Concat(saved.Select(f => new TaughtTopic(
+                f.ClassKind, f.ClassId, f.TopicId, f.CourseId, f.StudentId, f.TutorId, f.ClassDate)))
+            .DistinctBy(t => (t.ClassKind, t.ClassId, t.TopicId, t.StudentId))
+            .OrderByDescending(t => t.ClassDate).ThenByDescending(t => t.ClassId).ThenBy(t => t.TopicId)
+            .ToList();
+
+        var asStudent = me.Role == FeedbackRules.Student;
+        var names = asStudent
+            ? await db.TutorNames(all.Select(t => t.TutorId))
+            : await db.StudentNames(all.Select(t => t.StudentId));
+        var topics = await db.TopicNames(all.Select(t => t.TopicId));
+        var courses = await db.CourseTitles(all.Select(t => t.CourseId));
+        var byKey = saved.ToLookup(f => (f.ClassKind, f.ClassId, f.TopicId, f.StudentId));
+
+        object? Given(TopicFeedback? f) => f == null ? null : new
+        {
+            rating = f.Rating,
+            comment = f.Comment,
+            date = DateTime.SpecifyKind(f.FeedbackDate, DateTimeKind.Utc)
+        };
+
+        return Ok(all.Select(t =>
+        {
+            var key = (t.ClassKind, t.ClassId, t.TopicId, t.StudentId);
+            var mine = byKey[key].FirstOrDefault(f => f.FeedbackBy == me.Role);
+            return new
+            {
+                t.ClassKind,
+                t.ClassId,
+                t.TopicId,
+                topicName = topics.GetValueOrDefault(t.TopicId),
+                t.CourseId,
+                courseName = courses.GetValueOrDefault(t.CourseId),
+                t.ClassDate,
+                t.StudentId,
+                counterpartName = names.GetValueOrDefault(asStudent ? t.TutorId : t.StudentId),
+                canGive = mine == null && open.Contains(key),
+                mine = Given(mine),
+                theirs = Given(byKey[key].FirstOrDefault(f => f.FeedbackBy == me.Other))
+            };
+        }));
+    }
+
+    [HttpPost("topics")]
+    public async Task<IActionResult> SubmitTopic(TopicFeedbackDto dto)
+    {
+        var me = await CurrentCaller();
+        if (me == null) return NoProfile();
+
+        var (status, error, saved) = await db.SubmitTopicFeedback(me.Role, me.StudentId ?? dto.StudentId,
+            me.TutorId, dto.ClassKind, dto.ClassId, dto.TopicId, dto.Rating, dto.Comment);
+        if (saved == null) return StatusCode(status, new { message = error });
+
+        await Tell(saved);
+        return Ok(new { message = "Feedback submitted successfully", feedbackId = saved.TopicFeedbackId });
+    }
+
+    private async Task Tell(TopicFeedback f)
+    {
+        var toTutor = f.FeedbackBy == FeedbackRules.Student;
+        var userId = toTutor
+            ? await db.Tutors.Where(t => t.TutorId == f.TutorId).Select(t => (int?)t.UserId).FirstOrDefaultAsync()
+            : await db.Students.Where(s => s.StudentId == f.StudentId).Select(s => (int?)s.UserId).FirstOrDefaultAsync();
+        if (userId is not int user) return;
+
+        var topic = (await db.TopicNames(new[] { f.TopicId })).GetValueOrDefault(f.TopicId);
+        await notifications.TryCreateAsync(user, "TopicFeedback", "New topic feedback",
+            $"Your {(toTutor ? "student" : "tutor")} gave feedback on {topic} ({f.ClassDate:dd MMM yyyy}).",
+            $"topicfeedback:{f.TopicFeedbackId}:{user}", "TopicFeedback", f.TopicFeedbackId);
     }
 
     private sealed record Item(

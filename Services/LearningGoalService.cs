@@ -27,7 +27,7 @@ public sealed class LearningGoalService
     /// <summary>Subjects with an accepted booking or an active study group.</summary>
     public async Task<List<int>> EnrolledCourses(int studentId)
     {
-        var ids = await db.Requests.AsNoTracking()
+        var ids = await db.CourseClasses().AsNoTracking()
             .Where(r => r.StudentId == studentId && r.CourseId != null && r.Status == "Accepted")
             .Select(r => r.CourseId!.Value).Distinct().ToListAsync();
         ids.AddRange(await (

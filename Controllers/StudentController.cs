@@ -102,6 +102,9 @@ namespace HouseofTutorAPI.Controllers
                 });
             }
 
+            if (dto.slots.Any(s => !SlotFormat.IsDay(s.day) || !SlotFormat.IsStandard(s.time)))
+                return BadRequest(new { message = SlotFormat.NotASlot });
+
             var newSchedules = new List<StudentSchedule>();
 
             // ====================================================
@@ -452,7 +455,7 @@ namespace HouseofTutorAPI.Controllers
                 .Where(sc => sc.StudentId == student.StudentId)
 
                 // Hide courses whose request has already been Accepted
-                .Where(sc => !db.Requests.Any(r =>
+                .Where(sc => !db.CourseClasses().Any(r =>
                     r.StudentId == student.StudentId &&
                     r.CourseId == sc.CourseId &&
                     r.Status == "Accepted"))
@@ -704,6 +707,7 @@ namespace HouseofTutorAPI.Controllers
                          t.TeachingMode == "Non-Visiting") &&
                         u.AccountStatus == "Active" &&
                         tc.GradeVerificationStatus == "Verified"
+                        && !db.CourseRestrictions.Any(x => x.TutorId == tc.TutorId && x.CourseId == tc.CourseId && x.EndedAt == null)
                     select new
                     {
                         TutorId = t.TutorId,
@@ -1050,8 +1054,12 @@ namespace HouseofTutorAPI.Controllers
                 // STEP 5: LOAD ACCEPTED REQUESTS
                 // =====================================================
 
+                // Only a class on one of the new course's dates, or a weekly one, takes a slot.
+                var courseFrom = DateOnly.FromDateTime(PakistanTime.Now());
+                var courseTo = courseFrom.AddDays((enrollment?.SelectedDurationWeeks ?? 16) * 7);
                 var acceptedRequests = await db.Requests
-                    .Where(r => r.Status == "Accepted")
+                    .Where(r => r.Status == "Accepted"
+                        && (r.ClassDate == null || (r.ClassDate >= courseFrom && r.ClassDate < courseTo)))
                     .Select(r => new
                     {
                         r.TutorId,
@@ -1103,7 +1111,8 @@ namespace HouseofTutorAPI.Controllers
 
                         where
                             tc.CourseId == courseId &&
-                            tc.GradeVerificationStatus == "Verified" &&
+                            tc.GradeVerificationStatus == "Verified"
+                            && !db.CourseRestrictions.Any(x => x.TutorId == tc.TutorId && x.CourseId == tc.CourseId && x.EndedAt == null) &&
                             tcr.HourlyRate > 0 &&
                             t.TeachingMode == "Visiting" &&
                             (t.Status == "Approved" || t.Status == "Active") &&
@@ -1903,7 +1912,8 @@ namespace HouseofTutorAPI.Controllers
                     where
                         selectedIds.Contains(t.TutorId) &&
                         tc.CourseId == courseId &&
-                        tc.GradeVerificationStatus == "Verified" &&
+                        tc.GradeVerificationStatus == "Verified"
+                        && !db.CourseRestrictions.Any(x => x.TutorId == tc.TutorId && x.CourseId == tc.CourseId && x.EndedAt == null) &&
                         (t.Status == "Approved" || t.Status == "Active") &&
                         u.AccountStatus == "Active"
 
@@ -2300,6 +2310,7 @@ namespace HouseofTutorAPI.Controllers
                     where
                         tc.TutorId == tutorId &&
                         tc.GradeVerificationStatus == "Verified"
+                        && !db.CourseRestrictions.Any(x => x.TutorId == tc.TutorId && x.CourseId == tc.CourseId && x.EndedAt == null)
 
                     orderby c.CourseTitle
 
@@ -2676,8 +2687,12 @@ namespace HouseofTutorAPI.Controllers
                 // STEP 4: LOAD ACCEPTED REQUESTS
                 // =====================================================
 
+                // Only a class on one of the new course's dates, or a weekly one, takes a slot.
+                var courseFrom = DateOnly.FromDateTime(PakistanTime.Now());
+                var courseTo = courseFrom.AddDays((enrollment?.SelectedDurationWeeks ?? 16) * 7);
                 var acceptedRequests = await db.Requests
-                    .Where(r => r.Status == "Accepted")
+                    .Where(r => r.Status == "Accepted"
+                        && (r.ClassDate == null || (r.ClassDate >= courseFrom && r.ClassDate < courseTo)))
                     .Select(r => new
                     {
                         r.TutorId,
@@ -2775,7 +2790,8 @@ namespace HouseofTutorAPI.Controllers
 
                         where
                             tc.CourseId == courseId &&
-                            tc.GradeVerificationStatus == "Verified" &&
+                            tc.GradeVerificationStatus == "Verified"
+                            && !db.CourseRestrictions.Any(x => x.TutorId == tc.TutorId && x.CourseId == tc.CourseId && x.EndedAt == null) &&
                             tcr.HourlyRate > 0 &&
                             u.AccountStatus == "Active" &&
                             t.TeachingMode == "Non-Visiting" &&
@@ -3675,6 +3691,9 @@ namespace HouseofTutorAPI.Controllers
                             });
                         }
 
+                        if (!SlotFormat.IsStandard(slotTime))
+                            return BadRequest(new { message = SlotFormat.NotASlot, tutor_id = tutorSlot.tutor_id, time = slotTime });
+
                         tutorSlots.Add(
                             (selectedDay.ToString(), slotTime));
                     }
@@ -3940,12 +3959,6 @@ namespace HouseofTutorAPI.Controllers
                         selectedTutorIds.Contains(s.TutorId.Value))
                     .ToListAsync();
 
-                var acceptedClassRequests = await db.Requests
-                    .Where(r =>
-                        r.Status == "Accepted" &&
-                        r.TutorId != null &&
-                        selectedTutorIds.Contains(r.TutorId.Value))
-                    .ToListAsync();
 
                 // Only a previous tutor the student rated well may be requested
                 // outside the student's schedule; those slots are then added to it.
@@ -4013,49 +4026,6 @@ namespace HouseofTutorAPI.Controllers
                             });
                         }
 
-                        // -------------------------------------
-                        // SLOT MUST NOT HIT AN ACCEPTED CLASS
-                        // -------------------------------------
-
-                        bool blockedByAcceptedClass =
-                            acceptedClassRequests.Any(r =>
-                                r.TutorId == tutorSlot.tutor_id &&
-                                NormalizeDay(r.Day) ==
-                                    NormalizeDay(slot.Day) &&
-                                (
-                                    (
-                                        TryParseTimeRange(
-                                            r.Time,
-                                            out TimeSpan bookedStart,
-                                            out TimeSpan bookedEnd) &&
-                                        TryParseTimeRange(
-                                            slot.Time,
-                                            out TimeSpan slotStart,
-                                            out TimeSpan slotEnd) &&
-                                        slotStart < bookedEnd &&
-                                        bookedStart < slotEnd
-                                    )
-                                    ||
-                                    (
-                                        !TryParseTimeRange(
-                                            r.Time,
-                                            out _,
-                                            out _) &&
-                                        NormalizeTime(r.Time) ==
-                                            NormalizeTime(slot.Time)
-                                    )
-                                ));
-
-                        if (blockedByAcceptedClass)
-                        {
-                            return BadRequest(new
-                            {
-                                message =
-                                    "Slot overlaps an accepted class of this tutor " +
-                                    $"(Tutor ID {tutorSlot.tutor_id}): " +
-                                    $"{slot.Day} {slot.Time}."
-                            });
-                        }
                     }
                     // -------------------------------------
                     // NEITHER SIDE MAY HAVE ANOTHER CLASS THEN
@@ -5656,7 +5626,7 @@ namespace HouseofTutorAPI.Controllers
             if (student == null)
                 return NotFound(new { message = "Student not found" });
 
-            var tutors = await db.Requests
+            var tutors = await db.CourseClasses()
                 .Where(r =>
                     r.StudentId == student.StudentId &&
                     (r.Status == "Accepted" || r.Status == "Complete"))
@@ -8673,7 +8643,8 @@ namespace HouseofTutorAPI.Controllers
                     // Eligibility comes only from shared course enrollment.
                     db.TutorCourses.Any(tc =>
                         tc.TutorId == t.TutorId &&
-                        tc.GradeVerificationStatus == "Verified" &&
+                        tc.GradeVerificationStatus == "Verified"
+                        && !db.CourseRestrictions.Any(x => x.TutorId == tc.TutorId && x.CourseId == tc.CourseId && x.EndedAt == null) &&
                         db.StudentCourses.Any(sc =>
                             sc.StudentId == student.StudentId &&
                             sc.CourseId == tc.CourseId)))
@@ -8737,11 +8708,12 @@ namespace HouseofTutorAPI.Controllers
             var courses = await db.TutorCourses
                 .Where(tc =>
                     tc.TutorId == tutorId &&
-                    tc.GradeVerificationStatus == "Verified" &&
+                    tc.GradeVerificationStatus == "Verified"
+                    && !db.CourseRestrictions.Any(x => x.TutorId == tc.TutorId && x.CourseId == tc.CourseId && x.EndedAt == null) &&
                     db.StudentCourses.Any(sc =>
                         sc.StudentId == student.StudentId &&
                         sc.CourseId == tc.CourseId) &&
-                    db.Requests.Any(r =>
+                    db.CourseClasses().Any(r =>
                         r.StudentId == student.StudentId &&
                         r.TutorId == tutorId &&
                         r.CourseId == tc.CourseId &&
@@ -8802,10 +8774,14 @@ namespace HouseofTutorAPI.Controllers
                 });
             }
 
+            if (await db.RestrictionProblem(model.TutorId, model.CourseId) is { } restricted)
+                return BadRequest(new { message = restricted });
+
             // The selected tutor must teach this course.
             bool tutorTeachesCourse = await db.TutorCourses.AnyAsync(tc =>
                 tc.TutorId == model.TutorId &&
-                tc.GradeVerificationStatus == "Verified" &&
+                tc.GradeVerificationStatus == "Verified"
+                && !db.CourseRestrictions.Any(x => x.TutorId == tc.TutorId && x.CourseId == tc.CourseId && x.EndedAt == null) &&
                 tc.CourseId == model.CourseId);
 
             if (!tutorTeachesCourse)
@@ -8830,7 +8806,7 @@ namespace HouseofTutorAPI.Controllers
             }
 
             // The tutor must also have accepted the creator's class request for it.
-            bool requestAccepted = await db.Requests.AnyAsync(r =>
+            bool requestAccepted = await db.CourseClasses().AnyAsync(r =>
                 r.StudentId == student.StudentId &&
                 r.TutorId == model.TutorId &&
                 r.CourseId == model.CourseId &&
@@ -8991,6 +8967,9 @@ namespace HouseofTutorAPI.Controllers
                     message = "Only the group creator can view eligible students."
                 });
 
+            if (await db.RestrictionProblem(group.TutorId, group.CourseId) is { } restricted)
+                return BadRequest(new { message = restricted });
+
             bool validTutor = await db.Tutors.AnyAsync(t =>
                 t.TutorId == group.TutorId &&
                 t.TeachingMode == "Non-Visiting" &&
@@ -9123,6 +9102,9 @@ namespace HouseofTutorAPI.Controllers
                 {
                     message = "You cannot invite yourself."
                 });
+
+            if (await db.RestrictionProblem(group.TutorId, group.CourseId) is { } restricted)
+                return BadRequest(new { message = restricted });
 
             bool validTutor = await db.Tutors.AnyAsync(t =>
                 t.TutorId == group.TutorId &&
@@ -9556,6 +9538,13 @@ namespace HouseofTutorAPI.Controllers
                     {
                         message = "Study group not found."
                     });
+                }
+
+                if (response.Equals("Accept", StringComparison.OrdinalIgnoreCase)
+                    && await db.RestrictionProblem(group.TutorId, group.CourseId) is { } restricted)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = restricted });
                 }
 
                 // =========================================
@@ -10046,9 +10035,6 @@ namespace HouseofTutorAPI.Controllers
         /// </summary>
         private async Task<List<TutorAvailableSlotDto>> RequestableSlots(int studentId, int tutorId, List<(string Day, string Time)> tutorSlots, List<StudentSchedule> studentSchedules,int weeks, bool needsLtRoom)
         {
-            var accepted = await db.Requests.AsNoTracking()
-                .Where(r => r.Status == "Accepted" && r.TutorId == tutorId)
-                .ToListAsync();
 
             var startDate = DateOnly.FromDateTime(DateTime.Today);
             var result = new List<TutorAvailableSlotDto>();
@@ -10058,14 +10044,6 @@ namespace HouseofTutorAPI.Controllers
                 if (!TryParseTimeRange(slot.Time, out var start, out var end))
                     continue;
 
-                bool taken = accepted.Any(r =>
-                    NormalizeDay(r.Day) == NormalizeDay(slot.Day) &&
-                    (TryParseTimeRange(r.Time, out var bookedStart, out var bookedEnd)
-                        ? start < bookedEnd && bookedStart < end
-                        : NormalizeTime(r.Time) == NormalizeTime(slot.Time)));
-
-                if (taken)
-                    continue;
 
                 var leave = await db.LeaveCalendarOf(tutorId);
                 if (ClassRules.TryClassTime(slot.Time, out var offFrom, out var offTo) && leave.WeeklyOff(slot.Day, offFrom, offTo))

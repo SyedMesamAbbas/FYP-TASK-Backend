@@ -22,6 +22,8 @@ public partial class HouseofTutorContext
 
     public virtual DbSet<FeedbackReply> FeedbackReplies { get; set; }
 
+    public virtual DbSet<TopicFeedback> TopicFeedbacks { get; set; }
+
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<PasswordResetRequest>(entity =>

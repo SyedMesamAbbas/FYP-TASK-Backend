@@ -96,6 +96,9 @@ public sealed class CourseLeaveService
                 throw new CourseLeaveException(409, "This course has already been closed. No additional fee was calculated.");
             }
 
+        if (await _db.IsTopicStudyGroup(requestGroupId))
+            throw new CourseLeaveException(409, "These are topic study classes. Cancel the classes you cannot attend.");
+
             var plan = await _db.RequestCoursePlans
                 .SingleOrDefaultAsync(
                     p => p.RequestGroupId == requestGroupId,

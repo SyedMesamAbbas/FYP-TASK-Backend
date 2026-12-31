@@ -71,7 +71,7 @@ public static class FinalQuiz
             .Where(g => g.StudentIds.Count > 0).ToList();
         var found = finished.SelectMany(g => g.StudentIds.Select(s => (g.CourseId, s))).ToHashSet();
 
-        var taught = await db.Requests.AsNoTracking()
+        var taught = await db.CourseClasses().AsNoTracking()
             .Where(r => r.TutorId == tutorId && r.StudentId != null && r.CourseId != null
                         && (r.Status == "Accepted" || r.Status == "Complete"))
             .Select(r => new { StudentId = r.StudentId!.Value, CourseId = r.CourseId!.Value, Enrolment = r.RequestGroupId })

@@ -32,14 +32,20 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
     {
         var tutor = await db.ApprovedTutor(User);
         if (tutor == null) return NotApproved();
-        return Ok((await MissedClasses(tutor.TutorId)).Select(c => new
+        var classes = await MissedClasses(tutor.TutorId);
+        var names = await db.TopicNames(classes.SelectMany(c => c.TopicIds));
+        return Ok(classes.Select(c => new
         {
             c.RequestId,
+            c.StudentId,
             c.StudentName,
+            c.CourseId,
             c.CourseTitle,
             c.ClassDate,
             c.Time,
-            c.Reason
+            c.Reason,
+            c.OnLeave,
+            Topics = c.TopicIds.Select(id => new { TopicId = id, TopicName = names.GetValueOrDefault(id, "Topic") })
         }));
     }
 
@@ -47,18 +53,37 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
     [HttpPost("tutor/{requestId:int}")]
     public async Task<IActionResult> Create(int requestId, [FromBody] IndividualMakeupDto dto)
     {
+        try { return await Offered(requestId, dto); }
+        catch (Exception ex) when (ClassRules.IsDeadlock(ex)) { return Conflict(new { message = ClassRules.Busy }); }
+    }
+
+    private async Task<IActionResult> Offered(int requestId, IndividualMakeupDto dto)
+    {
         var tutor = await db.ApprovedTutor(User);
         if (tutor == null) return NotApproved();
         if (dto == null || dto.StartTime >= dto.EndTime)
             return BadRequest(new { message = "End time must be after start time." });
         if (dto.ClassDate.ToDateTime(dto.StartTime) <= PakistanTime.Now())
             return BadRequest(new { message = "The make-up class must be scheduled in the future." });
+        if (!SlotFormat.IsStandard(dto.StartTime, dto.EndTime))
+            return BadRequest(new { message = SlotFormat.NotASlot });
 
         // Serializable: a double tap cannot book two make-ups for one class.
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
-        if ((await MissedClasses(tutor.TutorId)).All(c => c.RequestId != requestId))
+        var classes = await MissedClasses(tutor.TutorId);
+        var chosenClass = classes.FirstOrDefault(c => c.RequestId == requestId);
+        if (chosenClass == null)
             return Conflict(new { message = "This class does not need a make-up, or already has one." });
+
+        // Only this student's missed topics of this subject. They are required when there are any.
+        var open = classes.Where(c => c.StudentId == chosenClass.StudentId && c.CourseId == chosenClass.CourseId)
+            .SelectMany(c => c.TopicIds).ToHashSet();
+        var topicIds = dto.TopicIds?.Distinct().ToList() ?? new List<int>();
+        if (topicIds.Any(id => !open.Contains(id)))
+            return BadRequest(new { message = "Choose only topics this student missed in this subject." });
+        if (open.Count > 0 && !topicIds.Any(chosenClass.TopicIds.Contains))
+            return BadRequest(new { message = "Select at least one topic missed in this class." });
         var missed = await db.Requests.AsNoTracking().FirstAsync(r => r.RequestId == requestId);
 
         var clash = await db.FindClassClash(tutor.TutorId, new[] { missed.StudentId!.Value },
@@ -86,14 +111,21 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
         };
         db.Requests.Add(makeup);
         await db.SaveChangesAsync();
+        db.RequestMakeupTopics.AddRange(topicIds.Select(id =>
+            new RequestMakeupTopic { RequestId = makeup.RequestId, TopicId = id }));
+        await db.SaveChangesAsync();
         await transaction.CommitAsync();
+
+        var topicNames = (await db.TopicNames(topicIds)).Values.OrderBy(n => n).ToList();
+        var about = topicNames.Count == 0 ? "" : $" Topics: {string.Join(", ", topicNames)}.";
+        if (about.Length > 500) about = about[..500];
 
         var studentUserId = await db.Students.Where(s => s.StudentId == makeup.StudentId)
             .Select(s => s.UserId).FirstOrDefaultAsync();
         if (studentUserId is int userId)
             await notifications.TryCreateAsync(userId, "MakeupScheduled", "Make-up class offered",
                 $"Your tutor offered a make-up class on {dto.ClassDate:ddd, dd MMM yyyy} at {makeup.Time}. " +
-                "Please accept or reject it.",
+                "Please accept or reject it." + about,
                 $"onetoone-makeup:offered:{makeup.RequestId}:{userId}",
                 actionRoute: "IndividualMakeups", actionId: makeup.RequestId);
 
@@ -128,7 +160,22 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
                 MissedDate = db.Requests.Where(m => m.RequestId == r.MakeupForRequestId)
                     .Select(m => m.ClassDate).FirstOrDefault()
             }).ToListAsync();
-        return Ok(rows);
+
+        var ids = rows.Select(r => r.RequestId).ToList();
+        var chosen = await db.RequestMakeupTopics.AsNoTracking().Where(t => ids.Contains(t.RequestId)).ToListAsync();
+        var names = await db.TopicNames(chosen.Select(t => t.TopicId));
+        return Ok(rows.Select(r => new
+        {
+            r.RequestId,
+            r.StudentName,
+            r.TutorName,
+            r.CourseTitle,
+            r.ClassDate,
+            r.Time,
+            r.MissedDate,
+            Topics = chosen.Where(t => t.RequestId == r.RequestId)
+                .Select(t => names.GetValueOrDefault(t.TopicId, "Topic")).OrderBy(n => n)
+        }));
     }
 
     [Authorize(Roles = "Student")]
@@ -153,6 +200,12 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
     }
 
     private async Task<IActionResult> Answer(int requestId, bool accept)
+    {
+        try { return await Decide(requestId, accept); }
+        catch (Exception ex) when (ClassRules.IsDeadlock(ex)) { return Conflict(new { message = ClassRules.Busy }); }
+    }
+
+    private async Task<IActionResult> Decide(int requestId, bool accept)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var offer = await Offer(requestId);
@@ -188,8 +241,8 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
     private Task<Request?> Offer(int requestId) => db.Requests.FirstOrDefaultAsync(r =>
         r.RequestId == requestId && r.RequestType == "Makeup" && r.Status == "RequestedByTutor");
 
-    private sealed record MissedClass(int RequestId, string StudentName, string CourseTitle,
-        DateOnly? ClassDate, string? Time, string Reason);
+    private sealed record MissedClass(int RequestId, int StudentId, string StudentName, int CourseId,
+        string CourseTitle, DateOnly? ClassDate, string? Time, string Reason, bool OnLeave, List<int> TopicIds);
 
     private async Task<List<MissedClass>> MissedClasses(int tutorId)
     {
@@ -228,15 +281,62 @@ public sealed class IndividualMakeupController(HouseofTutorContext db, Notificat
         var courses = await db.Courses.Where(c => courseIds.Contains(c.CourseId))
             .ToDictionaryAsync(c => c.CourseId, c => c.CourseTitle ?? "Course");
 
+        var topics = await MissedTopics(missed.Select(m => m.Class).ToList(), records);
         var result = new List<MissedClass>();
         foreach (var (cls, reason) in missed.OrderByDescending(m => m.Class.ClassDate))
         {
             // A finalized course takes no more classes.
             if (await db.CourseAlreadyBilled(cls.RequestId)) continue;
-            result.Add(new MissedClass(cls.RequestId, names.GetValueOrDefault(cls.StudentId!.Value, "Student"),
-                courses.GetValueOrDefault(cls.CourseId!.Value, "Course"), cls.ClassDate, cls.Time, reason));
+            result.Add(new MissedClass(cls.RequestId, cls.StudentId!.Value,
+                names.GetValueOrDefault(cls.StudentId!.Value, "Student"), cls.CourseId!.Value,
+                courses.GetValueOrDefault(cls.CourseId!.Value, "Course"), cls.ClassDate, cls.Time, reason,
+                !records.ContainsKey(cls.RequestId), topics[cls.RequestId]));
         }
         return result;
+    }
+
+    /// <summary>
+    /// Topics to make up for each missed class: the ones saved on its attendance, or for a
+    /// class on leave the subject's active topics. Topics the student attended since, or that
+    /// are in a make-up still to be held, are left out.
+    /// </summary>
+    private async Task<Dictionary<int, List<int>>> MissedTopics(
+        List<Request> missed, Dictionary<int, IndividualClassAttendance> records)
+    {
+        var studentIds = missed.Select(r => r.StudentId!.Value).Distinct().ToList();
+        var courseIds = missed.Select(r => r.CourseId!.Value).Distinct().ToList();
+
+        var taught = await (
+            from t in db.IndividualClassTopics
+            join a in db.IndividualClassAttendances on t.IndividualAttendanceId equals a.IndividualAttendanceId
+            where studentIds.Contains(a.StudentId) && courseIds.Contains(a.CourseId)
+            select new { a.RequestId, a.StudentId, a.CourseId, a.AttendanceStatus, a.TutorStatus, t.TopicId })
+            .ToListAsync();
+        var done = taught
+            .Where(x => x.TutorStatus != "Absent" && AttendanceRules.Attended(x.AttendanceStatus))
+            .Select(x => (x.StudentId, x.CourseId, x.TopicId)).ToHashSet();
+
+        var pending = await db.Requests.AsNoTracking()
+            .Where(r => r.MakeupForRequestId != null && r.StudentId != null && r.CourseId != null
+                        && studentIds.Contains(r.StudentId.Value) && courseIds.Contains(r.CourseId.Value)
+                        && Covering.Contains(r.Status)
+                        && !db.IndividualClassAttendances.Any(a => a.RequestId == r.RequestId))
+            .Select(r => new { r.RequestId, StudentId = r.StudentId!.Value, CourseId = r.CourseId!.Value })
+            .ToListAsync();
+        foreach (var m in pending)
+            foreach (var topicId in await db.MakeupTopicIds(m.RequestId))
+                done.Add((m.StudentId, m.CourseId, topicId));
+
+        var subjectTopics = (await db.CourseTopics.AsNoTracking()
+                .Where(t => courseIds.Contains(t.CourseId) && t.Status == "Active")
+                .OrderBy(t => t.TopicOrder).ThenBy(t => t.TopicId)
+                .Select(t => new { t.CourseId, t.TopicId }).ToListAsync())
+            .ToLookup(t => t.CourseId, t => t.TopicId);
+        var saved = taught.ToLookup(x => x.RequestId, x => x.TopicId);
+
+        return missed.ToDictionary(r => r.RequestId, r =>
+            (records.ContainsKey(r.RequestId) ? saved[r.RequestId] : subjectTopics[r.CourseId!.Value])
+            .Where(id => !done.Contains((r.StudentId!.Value, r.CourseId!.Value, id))).ToList());
     }
 
     private ObjectResult NotApproved() =>
@@ -248,4 +348,5 @@ public sealed class IndividualMakeupDto
     public DateOnly ClassDate { get; set; }
     public TimeOnly StartTime { get; set; }
     public TimeOnly EndTime { get; set; }
+    public List<int>? TopicIds { get; set; }
 }

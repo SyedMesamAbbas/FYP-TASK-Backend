@@ -136,6 +136,8 @@ namespace HouseofTutorAPI.Controllers
                 return BadRequest(new { message = "End time must be after start time." });
             if (dto.ClassDate.ToDateTime(dto.StartTime) <= PakistanTime.Now())
                 return BadRequest(new { message = "The make-up class must be scheduled in the future." });
+            if (!SlotFormat.IsStandard(dto.StartTime, dto.EndTime))
+                return BadRequest(new { message = SlotFormat.NotASlot });
             if ((dto.Remarks?.Length ?? 0) > 500)
                 return BadRequest(new { message = "Remarks can be at most 500 characters." });
 

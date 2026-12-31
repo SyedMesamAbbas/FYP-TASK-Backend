@@ -94,10 +94,13 @@ namespace HouseofTutorAPI.Controllers
             bool used = await db.GroupClassTopics.AnyAsync(x => x.TopicId == topicId)
                         || await db.IndividualClassTopics.AnyAsync(x => x.TopicId == topicId)
                         || await db.MakeupClassTopics.AnyAsync(x => x.TopicId == topicId)
+                        || await db.RequestMakeupTopics.AnyAsync(x => x.TopicId == topicId)
+                        || await db.TopicStudyRequests.AnyAsync(x => x.TopicId == topicId)
                         || await db.AssessmentTopics.AnyAsync(x => x.TopicId == topicId)
                         || await db.InStudyPlan(topicId)
                         || await db.InLessonPlan(topicId)
-                        || await db.InClassFeedback(topicId);
+                        || await db.InClassFeedback(topicId)
+                        || await db.TopicFeedbacks.AnyAsync(x => x.TopicId == topicId);
             if (used)
             {
                 // Class history refers to it, so keep the row and hide it from new classes.

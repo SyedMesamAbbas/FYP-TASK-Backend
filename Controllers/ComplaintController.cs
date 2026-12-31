@@ -41,10 +41,12 @@ public sealed class ComplaintController : ControllerBase
     private static readonly string[] OpenStatuses = { "Pending", "UnderReview" };
 
     private readonly HouseofTutorContext _db;
+    private readonly NotificationService _notifications;
 
-    public ComplaintController(HouseofTutorContext db)
+    public ComplaintController(HouseofTutorContext db, NotificationService notifications)
     {
         _db = db;
+        _notifications = notifications;
     }
 
     /// <summary>Returns the people the caller may complain about, from accepted or historical classes.</summary>
@@ -281,6 +283,9 @@ public sealed class ComplaintController : ControllerBase
         await _db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
+        if (CourseRestrictionRules.SeriousReasons.Contains(complaint.ComplaintReason))
+            await TellAdminsIfTutor(complaint, "filed");
+
         return CreatedAtAction(
             nameof(GetMyComplaintDetails),
             new { id = complaint.ComplaintId },
@@ -492,7 +497,9 @@ public sealed class ComplaintController : ControllerBase
             .Where(h => h.ComplaintId == id)
             .OrderBy(h => h.CreatedAt)
             .ToListAsync(cancellationToken);
-        return Ok(new { success = true, complaint, history });
+        var flags = await _db.Complaints.AsNoTracking().Where(c => c.ComplaintId == id)
+            .Select(c => new { is_upheld = c.IsUpheld, is_serious = c.IsSerious }).FirstAsync(cancellationToken);
+        return Ok(new { success = true, complaint, history, flags });
     }
 
     [HttpPut("admin/{id:int}/review")]
@@ -532,6 +539,10 @@ public sealed class ComplaintController : ControllerBase
         complaint.ReviewedByUserId = adminId.Value;
         complaint.UpdatedAt = now;
         complaint.ResolvedAt = nextStatus == "Resolved" ? complaint.ResolvedAt ?? now : null;
+        // Upheld only means something for a resolved complaint.
+        complaint.IsUpheld = nextStatus == "Resolved" && (request.IsUpheld ?? complaint.IsUpheld);
+        var becameSerious = request.IsSerious == true && !complaint.IsSerious;
+        complaint.IsSerious = request.IsSerious ?? complaint.IsSerious;
 
         _db.ComplaintStatusHistories.Add(new ComplaintStatusHistory
         {
@@ -547,6 +558,8 @@ public sealed class ComplaintController : ControllerBase
         await _db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
+        if (becameSerious) await TellAdminsIfTutor(complaint, "marked serious");
+
         return Ok(new
         {
             success = true,
@@ -557,6 +570,17 @@ public sealed class ComplaintController : ControllerBase
             updated_at = complaint.UpdatedAt,
             resolved_at = complaint.ResolvedAt
         });
+    }
+
+    /// <summary>A serious complaint against a tutor needs the Admin's review at once.</summary>
+    private async Task TellAdminsIfTutor(Complaint complaint, string what)
+    {
+        var tutor = await _db.Users.Where(u => u.UserId == complaint.AccusedUserId && u.Role == "Tutor")
+            .Select(u => u.FullName).FirstOrDefaultAsync();
+        if (tutor == null) return;
+        await _notifications.ToAdmins(_db, "Urgent: serious complaint",
+            $"Complaint #{complaint.ComplaintId} about {tutor} ({complaint.ComplaintReason}) was {what}. Please review it.",
+            $"serious-complaint:{complaint.ComplaintId}:{what}");
     }
 
     private IQueryable<ComplaintSummary> BuildSummaryQuery(bool includePrivateDetails = false)
@@ -874,4 +898,9 @@ public sealed class ReviewComplaintRequest
     [JsonPropertyName("admin_response")]
     [Required, StringLength(4000, MinimumLength = 2)]
     public string? AdminResponse { get; set; }
+    [JsonPropertyName("is_upheld")]
+    public bool? IsUpheld { get; set; }
+
+    [JsonPropertyName("is_serious")]
+    public bool? IsSerious { get; set; }
 }

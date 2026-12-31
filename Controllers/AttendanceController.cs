@@ -770,9 +770,18 @@ namespace HouseofTutorAPI.Controllers
             }
 
             var covered = await CoveredTopicIds(tutor.TutorId, cls.StudentId, courseId, requestId);
+            // A one-to-one make-up: the topics chosen when it was offered.
+            var planned = await db.MakeupTopicIds(requestId);
+            // A topic study class: the topic the student asked for.
+            if (planned.Count == 0)
+                planned = await (from r in db.Requests
+                                 join t in db.TopicStudyRequests on r.RequestGroupId equals t.RequestGroupId
+                                 where r.RequestId == requestId && r.RequestGroupId != null
+                                 select t.TopicId).ToListAsync();
 
             return Ok(new
             {
+                makeupTopicIds = planned.Where(id => topics.Any(t => t.TopicId == id)),
                 cls.RequestId,
                 cls.StudentId,
                 StudentName = cls.StudentName ?? "Student",

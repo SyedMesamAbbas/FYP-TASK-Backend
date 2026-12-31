@@ -96,6 +96,9 @@ public partial class TutorController : ControllerBase
                 });
             }
 
+            if (dto.Slots.Any(s => !SlotFormat.IsDay(s.Day) || !SlotFormat.IsStandard(s.Time)))
+                return BadRequest(new { message = SlotFormat.NotASlot });
+
             var newSchedules = new List<Schedule>();
 
             // ====================================================
@@ -573,6 +576,9 @@ public partial class TutorController : ControllerBase
                     return error;
 
                 request = request!;
+
+                if (await db.RestrictionProblem(request.TutorId, request.CourseId) is not null)
+                    return Conflict(new { success = false, message = "This course is restricted, so new requests for it cannot be accepted." });
 
                 RequestCoursePlan? plan = null;
 
@@ -1366,6 +1372,7 @@ public partial class TutorController : ControllerBase
             catch (Exception ex)
             {
                 await transaction.RollbackAsync();
+                if (ClassRules.IsDeadlock(ex)) return Conflict(new { success = false, message = ClassRules.Busy });
 
                 return StatusCode(500, new
                 {
@@ -4679,7 +4686,7 @@ public partial class TutorController : ControllerBase
                 // The real check is done below on the actual class rows.
 
                 // STEP 5: Get actual classes
-                var classesQuery = db.Requests.Where(r =>
+                var classesQuery = db.CourseClasses().Where(r =>
                     r.StudentId == request.StudentId &&
                     r.TutorId == tutor.TutorId &&
                     r.CourseId == request.CourseId);
@@ -4956,7 +4963,7 @@ public partial class TutorController : ControllerBase
 
                 var completed = await db.CompletedEnrolments(tutorId: tutor.TutorId);
 
-                var rows = await db.Requests
+                var rows = await db.CourseClasses()
                     .Where(r => r.TutorId == tutor.TutorId)
                     .GroupBy(r => new
                     {
@@ -5113,7 +5120,7 @@ public partial class TutorController : ControllerBase
             if (tutor == null)
                 return NotFound(new { message = "Tutor not found" });
 
-            var students = await db.Requests
+            var students = await db.CourseClasses()
                 .Where(r =>
                     r.TutorId == tutor.TutorId &&
                     (r.Status == "Accepted" || r.Status == "Complete" || r.Status == "Cancelled"))

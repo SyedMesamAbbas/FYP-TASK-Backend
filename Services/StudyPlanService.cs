@@ -33,7 +33,7 @@ public sealed class StudyPlanService
 
     private async Task<Snapshot> Load(int studentId, ICollection<int>? onlyCourses = null)
     {
-        var courseIds = await db.Requests.AsNoTracking()
+        var courseIds = await db.CourseClasses().AsNoTracking()
             .Where(r => r.StudentId == studentId && r.CourseId != null && r.Status == "Accepted")
             .Select(r => r.CourseId!.Value).Distinct().ToListAsync();
         courseIds.AddRange(await (

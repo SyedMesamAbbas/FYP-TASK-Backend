@@ -26,7 +26,7 @@ public class StudentProgressController : ControllerBase
         // Request is the source used by the existing mark-class-complete endpoint.
         // Accepted and Complete are actual bookings; replaced/cancelled requests
         // and pending tutor offers must not be counted as additional classes.
-        var classes = await db.Requests.AsNoTracking()
+        var classes = await db.CourseClasses().AsNoTracking()
             .Where(r => r.StudentId == studentId && r.CourseId != null &&
                         (r.Status == "Accepted" || r.Status == "Complete"))
             .GroupBy(r => new { r.CourseId, r.Course!.CourseTitle })
