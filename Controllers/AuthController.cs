@@ -431,7 +431,8 @@ namespace HouseofTutorAPI.Controllers
             return Ok(new
             {
                 s.TutorsPerLtRoom, s.StudentsPerGroup, s.AttendanceAutoAcceptDays, s.MaxRadiusKm,
-                s.ExtendedFeeMultiplier, s.ReminderLeadMinutes, s.TutorReplyMinutes
+                s.ExtendedFeeMultiplier, s.ReminderLeadMinutes, s.TutorReplyMinutes,
+                s.DateChangeAllowed
             });
         }
 

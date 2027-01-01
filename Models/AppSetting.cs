@@ -23,6 +23,9 @@ namespace HouseofTutorAPI.Models
         [Column("feedback_edit_days")] public int FeedbackEditDays { get; set; } = 7;
         [Column("reset_requests_per_day")] public int ResetRequestsPerDay { get; set; } = 3;
         [Column("reset_approved_hours")] public int ResetApprovedHours { get; set; } = 24;
+
+        // Script: AppDateSwitch.sql. Lets users change the date inside the app, on their own phone.
+        [Column("date_change_allowed")] public bool DateChangeAllowed { get; set; }
     }
 
     public partial class HouseofTutorContext
